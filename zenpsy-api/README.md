@@ -1,4 +1,4 @@
-# zenpsychovisual-api
+# zenpsy-api
 
 Shared contracts for image quality assessment over zenpixels. The current
 scope is still images. This unpublished core is `no_std + alloc`, forbids unsafe

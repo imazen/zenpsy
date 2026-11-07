@@ -10,9 +10,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use zenpsychovisual_api::how_far::{Pulse, SharedPulse, StopReason};
-use zenpsychovisual_api::whereat::{At, ErrorAtExt};
-use zenpsychovisual_api::*;
+use zenpsy_api::how_far::{Pulse, SharedPulse, StopReason};
+use zenpsy_api::whereat::{At, ErrorAtExt};
+use zenpsy_api::*;
 type Error = MetricError;
 type Result<T> = MetricResult<T>;
 use zenpixels::{PixelDescriptor, PixelSlice};

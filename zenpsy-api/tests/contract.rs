@@ -1,12 +1,10 @@
 use std::{borrow::Cow, sync::Arc};
-use zenpsychovisual_api::zenpixels::plane::{
+use zenpsy_api::zenpixels::plane::{
     AnyPlane, PlanarLayout, PlaneEncoding, PlaneRef, PlaneRole, PlaneSpec,
 };
-use zenpsychovisual_api::zenpixels::sample::{ChromaSiting, ChromaSubsampling, SampleEncoding};
-use zenpsychovisual_api::zenpixels::{
-    ChannelType, Cicp, ColorContext, PixelDescriptor, PixelSlice,
-};
-use zenpsychovisual_api::*;
+use zenpsy_api::zenpixels::sample::{ChromaSiting, ChromaSubsampling, SampleEncoding};
+use zenpsy_api::zenpixels::{ChannelType, Cicp, ColorContext, PixelDescriptor, PixelSlice};
+use zenpsy_api::*;
 
 struct Control {
     calls: usize,
