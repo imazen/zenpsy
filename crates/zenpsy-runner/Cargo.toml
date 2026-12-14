@@ -1,0 +1,28 @@
+[package]
+name = "zenpsy-runner"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+rust-version = "1.89"
+
+[features]
+default = ["std"]
+std = ["disk-cache"]
+disk-cache = ["dep:zenhash", "dep:bytemuck"]
+http = ["disk-cache", "dep:ureq"]
+imijset = ["http", "dep:imij", "dep:imij-set"]
+
+[dependencies]
+zenpsy-api.workspace = true
+zenpixels.workspace = true
+bytemuck = { workspace = true, optional = true }
+whereat.workspace = true
+how-far.workspace = true
+zenpixels-convert = { version = "0.6.1", default-features = false, features = ["std"] }
+zenhash = { version = "0.1.0", default-features = false, features = ["xxh3", "std"], optional = true }
+ureq = { version = "3.6", default-features = false, features = ["rustls"], optional = true }
+imij = { workspace = true, optional = true }
+imij-set = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
