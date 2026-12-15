@@ -1,4 +1,4 @@
-# zenpsy-testkit [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenpsy/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/imazen/zenpsy/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenpsy-testkit?style=flat-square)](https://crates.io/crates/zenpsy-testkit) [![docs.rs](https://img.shields.io/docsrs/zenpsy-testkit/latest?style=flat-square)](https://docs.rs/zenpsy-testkit/latest/zenpsy_testkit/) [![deps.rs](https://deps.rs/crate/zenpsy-testkit/latest/status.svg?style=flat-square)](https://deps.rs/crate/zenpsy-testkit) [![MSRV](https://img.shields.io/badge/MSRV-1.88-52525b?style=flat-square)](https://github.com/imazen/zenpsy/blob/main/zenpsy-testkit/Cargo.toml) [![license](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue?style=flat-square)](#license--support)
+# zenpsy-testkit [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenpsy/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/imazen/zenpsy/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenpsy-testkit?style=flat-square)](https://crates.io/crates/zenpsy-testkit) [![docs.rs](https://img.shields.io/docsrs/zenpsy-testkit/latest?style=flat-square)](https://docs.rs/zenpsy-testkit/latest/zenpsy_testkit/) [![deps.rs](https://deps.rs/crate/zenpsy-testkit/latest/status.svg?style=flat-square)](https://deps.rs/crate/zenpsy-testkit) [![MSRV](https://img.shields.io/badge/MSRV-1.89-52525b?style=flat-square)](https://github.com/imazen/zenpsy/blob/main/zenpsy-testkit/Cargo.toml) [![license](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue?style=flat-square)](#license--support)
 
 Ready-made conformance test suite for crates implementing
 [`zenpsy-api`](https://github.com/imazen/zenpsy/blob/main/zenpsy-api/README.md)
@@ -14,7 +14,7 @@ This suite tests **API contracts and edge-case handling** — it does **not**
 verify your metric's math/perceptual accuracy, benchmark speed, or audit heap
 allocations. Add a separate unit test for your metric's actual scores.
 
-Uses `std` (intended for tests) · `#![forbid(unsafe_code)]` · Rust 1.88+ (edition 2024) · pairs with `zenpsy-api` 0.1.
+Uses `std` (intended for tests) · `#![forbid(unsafe_code)]` · Rust 1.89+ (edition 2024) · pairs with `zenpsy-api` 0.1.
 
 ## Quick start
 
@@ -114,7 +114,7 @@ See the [rustdoc](https://docs.rs/zenpsy-testkit) for synthetic test fixtures
 
 ## Status
 
-`zenpsy-testkit` is at `0.1.1` with an evolving API.
+The workspace targets `zenpsy-testkit` 0.1.2 with `zenpsy-api` 0.1.2.
 
 ### Production Supply Chain
 

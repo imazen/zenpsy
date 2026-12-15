@@ -16,7 +16,7 @@ This suite tests **API contracts and edge-case handling** — it does **not**
 verify your metric's math/perceptual accuracy, benchmark speed, or audit heap
 allocations. Add a separate unit test for your metric's actual scores.
 
-Uses `std` (intended for tests) · `#![forbid(unsafe_code)]` · Rust 1.88+ (edition 2024) · pairs with `zenpsy-api` 0.1.
+Uses `std` (intended for tests) · `#![forbid(unsafe_code)]` · Rust 1.89+ (edition 2024) · pairs with `zenpsy-api` 0.1.
 
 ## Quick start
 
@@ -116,7 +116,7 @@ See the [rustdoc](https://docs.rs/zenpsy-testkit) for synthetic test fixtures
 
 ## Status
 
-`zenpsy-testkit` is at `0.1.1` with an evolving API.
+The workspace targets `zenpsy-testkit` 0.1.2 with `zenpsy-api` 0.1.2.
 
 ### Production Supply Chain
 

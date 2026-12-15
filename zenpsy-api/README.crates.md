@@ -322,7 +322,7 @@ for the complete contract and a six-role JPEG XL VarDCT case study.
 ## Status
 
 `zenpsy-api` is at `0.1.2` with an evolving API. It lives in the
-[`zenpixels`](https://github.com/imazen/zenpixels) repository and covers
+[`zenpsy`](https://github.com/imazen/zenpsy) repository and covers
 still-image quality metrics and visual-importance cues over `zenpixels 0.6`.
 Full color conversion and CMS backends live in [`zenpixels-convert`](https://github.com/imazen/zenpixels/blob/main/zenpixels-convert/README.md);
 video/temporal metrics are out of scope for 0.1.
