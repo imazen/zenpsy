@@ -111,6 +111,7 @@ IMI packages. Cargo resolves optional dependencies in the shared lockfile,
 so a fresh workspace may fetch Git sources even for a core-only build.
 
 The CLI enables `fast-ssim2` and `butteraugli` by default. The optional
-`zensim` feature provides Profile A via `--metrics zensim`. Its revision
-precedes the adapter's move to unreleased map APIs. The workspace patch
-supplies IMI's older pixel dependency alongside the runner's zenpixels 0.6.
+`zensim` feature provides Profile A via `--metrics zensim`. The pinned
+adapter supports the workspace's `zenpsy-api` 0.1.2 map requests and
+score selection. The workspace patch supplies IMI's older pixel dependency
+alongside the runner's zenpixels 0.6.

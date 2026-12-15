@@ -1913,7 +1913,7 @@ dependencies = [
 [[package]]
 name = "zensim"
 version = "0.3.0"
-source = "git+https://github.com/imazen/zensim?rev=937be488ab6babdd06862cc011e3b64769ff149f#937be488ab6babdd06862cc011e3b64769ff149f"
+source = "git+https://github.com/imazen/zensim?rev=f5f25c40734310bf7a8ea1e68aad6490d50dcc86#f5f25c40734310bf7a8ea1e68aad6490d50dcc86"
 dependencies = [
  "archmage",
  "bytemuck",
