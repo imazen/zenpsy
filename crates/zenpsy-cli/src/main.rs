@@ -191,8 +191,8 @@ fn execute(args: &Args) -> Result<Vec<Row>> {
         for c in cs {
             for metric in &args.metrics {
                 rows.push(Row {
-                    reference: r.name.clone(),
-                    candidate: c.name.clone(),
+                    reference: r.label(),
+                    candidate: c.label(),
                     metric: metric.clone(),
                     score: None,
                     map: None,

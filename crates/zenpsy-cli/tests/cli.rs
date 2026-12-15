@@ -219,6 +219,8 @@ fn local_codecs_maps_manifest_and_budget() {
     .unwrap();
     let text = cli(dir, &["a.png", "c", "--format", "csv"]);
     assert_eq!(text.lines().count(), 5);
+    assert!(text.contains("a.png,c/b.jpg,fast-ssim2,"));
+    assert!(text.contains("a.png,c/b.webp,butteraugli,"));
     assert_eq!(
         text,
         cli(dir, &["--manifest", "pairs.csv", "--format", "csv"])

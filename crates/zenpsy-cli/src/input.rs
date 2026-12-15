@@ -61,7 +61,7 @@ impl Set {
 }
 
 pub struct Item<'a> {
-    pub name: String,
+    name: String,
     pub spec: FrameSpec,
     entry: Option<(&'a Set, Entry)>,
     len: u64,
@@ -69,6 +69,15 @@ pub struct Item<'a> {
 }
 
 impl Item<'_> {
+    /// Keep local file labels consistent across directory scans and manifests.
+    pub fn label(&self) -> String {
+        if cfg!(windows) && self.entry.is_none() && !self.name.starts_with(r"\\?\") {
+            self.name.replace('\\', "/")
+        } else {
+            self.name.clone()
+        }
+    }
+
     pub fn reserve(&self) -> u64 {
         self.len
             .saturating_add(self.decode_bytes)
