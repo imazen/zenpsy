@@ -1,5 +1,5 @@
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, BufWriter, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
@@ -66,8 +66,12 @@ impl Server {
                             ("200 OK","Accept-Ranges: none".into(),data.as_slice())
                         };
                         sent.fetch_add(body.len(),SeqCst);
+                        // Send small range replies in one write. Fragmented headers can
+                        // add a TCP delayed ACK to the latency we inject above.
+                        let mut stream = BufWriter::new(stream);
                         write!(stream,"HTTP/1.1 {status}\r\n{headers}\r\nETag: \"fixture\"\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
-                        let _=stream.write_all(body);
+                        // A sequential probe may close before consuming the whole body.
+                        let _ = stream.write_all(body).and_then(|()| stream.flush());
                     });
                 }
             })

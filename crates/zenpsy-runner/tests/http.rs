@@ -69,6 +69,8 @@ fn latency_is_hidden_by_compute() {
     let measure = |ahead| {
         let tmp = tempfile::tempdir().unwrap();
         let src = source(&server, &tmp, 32);
+        let probes_and_prior_reads = server.stats().0;
+        let mut observed_lookahead = false;
         let start = SystemTime::now();
         if ahead {
             src.predict((0..6).map(|i| i * 40..i * 40 + 32)).unwrap()
@@ -76,8 +78,12 @@ fn latency_is_hidden_by_compute() {
         for i in 0..6 {
             check(&src, i * 40, 32);
             thread::sleep(Duration::from_millis(35));
+            // The next GET must reach the server before we ask for its data.
+            observed_lookahead |= server.stats().0 > probes_and_prior_reads + i as usize + 1;
         }
-        start.elapsed().unwrap()
+        let elapsed = start.elapsed().unwrap();
+        assert_eq!(observed_lookahead, ahead);
+        elapsed
     };
     let serial = measure(false);
     let pipeline = measure(true);
