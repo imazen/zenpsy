@@ -1,0 +1,40 @@
+[package]
+name = "zenpsy-cli"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+rust-version = "1.93"
+
+[[bin]]
+name = "zenpsy"
+path = "src/main.rs"
+
+[features]
+default = ["fast-ssim2", "butteraugli"]
+fast-ssim2 = ["dep:fast-ssim2"]
+butteraugli = ["dep:butteraugli"]
+zensim = ["dep:zensim"]
+
+[dependencies]
+zenpsy-runner = { path = "../zenpsy-runner", features = ["imijset"] }
+zenpsy-api.workspace = true
+zenpixels.workspace = true
+how-far.workspace = true
+whereat.workspace = true
+imij.workspace = true
+imij-set.workspace = true
+fast-ssim2 = { version = "0.10.1", features = ["zenpsy"], optional = true }
+butteraugli = { version = "0.10.0", default-features = false, features = ["zenpsy"], optional = true }
+zensim = { git = "https://github.com/imazen/zensim", rev = "937be488ab6babdd06862cc011e3b64769ff149f", default-features = false, features = ["zenpsy"], optional = true }
+zenpng = { version = "0.2.0", default-features = false }
+zenjpeg = { version = "0.9.0", features = ["zencodec"] }
+zenwebp = "0.5.0"
+zencodec = "0.2.0"
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+csv = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+imij = { workspace = true, features = ["encode"] }
