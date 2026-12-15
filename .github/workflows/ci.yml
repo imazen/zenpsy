@@ -16,6 +16,7 @@ concurrency:
 jobs:
   fmt:
     name: Format
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -27,6 +28,7 @@ jobs:
 
   clippy-docs:
     name: Clippy & Docs
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -50,6 +52,7 @@ jobs:
           - macos-latest
           - windows-latest
           - windows-11-arm
+    if: github.repository_owner == 'imazen'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -64,6 +67,7 @@ jobs:
 
   examples:
     name: zenpsy-api examples
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,6 +80,7 @@ jobs:
 
   wasm:
     name: WASM (wasm32-wasip1)
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +97,7 @@ jobs:
 
   msrv:
     name: MSRV (1.89 / 1.93)
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -106,6 +112,7 @@ jobs:
 
   feature-powerset:
     name: Feature powerset
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
