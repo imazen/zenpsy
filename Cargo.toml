@@ -1,9 +1,21 @@
 [workspace]
-members = ["crates/zenpsy-runner", "crates/zenpsy-cli"]
+members = [
+    "zenpsy-api",
+    "zenpsy-testkit",
+    "crates/zenpsy-runner",
+    "crates/zenpsy-cli",
+]
+exclude = [
+    "examples/zenpsy-examples",
+    "python/zenpsy-py",
+    "apidoc",
+]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/imazen/zenpsy"
 version = "0.1.0"
 publish = false
 
@@ -11,7 +23,7 @@ publish = false
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 whereat = "0.1.5"
 how-far = "0.1.0"
-zenpsy-api = { version = "0.1.1", features = ["std"] }
+zenpsy-api = { path = "zenpsy-api", version = "0.1.2", features = ["std"] }
 zenpixels = { version = "0.6.0", features = ["std"] }
 tempfile = "3"
 imij = { git = "https://github.com/imazen/imi", rev = "baa77153184eb1430cdba15856412a6f42d7eddb", default-features = false, features = ["std", "extended"] }
@@ -20,8 +32,11 @@ imij-set = { git = "https://github.com/imazen/imi", rev = "baa77153184eb1430cdba
 [profile.dev]
 debug = 0
 
-# IMI's pinned zencodec needs the unpublished 0.3 line. The runner uses 0.6.
+# Unify transitive crates.io `zenpsy-api` dependencies from metric crates
+# (`fast-ssim2`, `butteraugli`) with the local workspace crate, and supply
+# IMI's pinned zencodec with the unpublished 0.3 pixel line while zenpsy uses 0.6.
 [patch.crates-io]
+zenpsy-api = { path = "zenpsy-api" }
 zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }
 
 [patch."https://github.com/imazen/how-far"]

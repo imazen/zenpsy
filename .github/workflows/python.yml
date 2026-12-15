@@ -1,0 +1,45 @@
+name: Python bindings
+
+on:
+  pull_request:
+    paths: &paths
+      - 'python/**'
+      - 'zenpsy-api/**'
+      - '.github/workflows/python.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    if: github.repository_owner == 'imazen'
+    runs-on: ubuntu-latest
+    env:
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: imazen/zenpixels
+          ref: main
+          path: _deps/zenpixels
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build zenpixels and zenpsy extensions
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install maturin numpy pillow pytest pytest-cov
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          maturin develop --release -m _deps/zenpixels/python/zenpixels-py/Cargo.toml
+          maturin develop --release -m python/zenpsy-py/Cargo.toml
+      - name: Test zenpsy Python bindings
+        working-directory: python
+        run: |
+          source ../.venv/bin/activate
+          pytest zenpsy-py/tests \
+            --cov=zenpsy --cov-branch --cov-report=term-missing --cov-fail-under=100

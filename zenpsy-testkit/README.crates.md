@@ -3,8 +3,8 @@
 # zenpsy-testkit
 
 Ready-made conformance test suite for crates implementing
-[`zenpsy-api`](https://github.com/imazen/zenpixels/blob/main/zenpsy-api/README.md)
-image quality metrics (both crates live in the [`zenpixels`](https://github.com/imazen/zenpixels)
+[`zenpsy-api`](https://github.com/imazen/zenpsy/blob/main/zenpsy-api/README.md)
+image quality metrics (both crates live in the [`zenpsy`](https://github.com/imazen/zenpsy)
 repository).
 
 Add `zenpsy-testkit` under `[dev-dependencies]` to catch common API contract

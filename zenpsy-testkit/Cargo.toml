@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
 readme = "README.crates.md"
-repository = "https://github.com/imazen/zenpixels"
+repository = "https://github.com/imazen/zenpsy"
 categories = ["multimedia::images", "development-tools::testing"]
 keywords = ["image", "quality", "metric", "testing", "conformance"]
 description = "Ready-made conformance test suite for crates implementing zenpsy-api image quality metrics"
@@ -20,8 +20,8 @@ include = [
 all-features = true
 
 [dependencies]
-zenpsy-api = { path = "../zenpsy-api", version = "0.1.1", features = ["std"] }
-zenpixels = { path = "../zenpixels", version = "0.6.0", features = ["std"] }
+zenpsy-api = { path = "../zenpsy-api", version = "0.1.2", features = ["std"] }
+zenpixels = { version = "0.6.0", features = ["std"] }
 how-far = { version = "0.1.0", default-features = false }
 how-far-along = { version = "0.1.0", default-features = false, features = ["std"] }
 how-far-really = "0.1.0"

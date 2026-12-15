@@ -1,5 +1,22 @@
 # Zenpsy
 
+Perceptual image quality traits, conformance testkit, resource-planned runner, CLI, and Python bindings over [`zenpixels`](https://github.com/imazen/zenpixels).
+
+## Workspace crates
+
+| Crate / Path | Role |
+|---|---|
+| [`zenpsy-api`](zenpsy-api/README.md) | `no_std + alloc` shared traits for full-reference & no-reference IQA metrics, spatial maps, cues DI, patch sessions, and pre-allocation resource planning |
+| [`zenpsy-testkit`](zenpsy-testkit/README.md) | Conformance test suite and external custom-allocator resource calibration harness for `zenpsy-api` implementers |
+| [`crates/zenpsy-runner`](crates/zenpsy-runner/Cargo.toml) | Resource-planned scheduler (`1 ref × N candidates`), bounded `max-diskcache-quota` cache with LRU eviction, predictive HTTP Range streaming/pipelining, and optional `imij-set` archive support |
+| [`crates/zenpsy-cli`](crates/zenpsy-cli/Cargo.toml) | `zenpsy` CLI binary over `zenpsy-runner`, Zen image codecs, and published CPU metrics |
+| [`python/zenpsy-py`](python/zenpsy-py/README.md) | PyO3 bindings (`zenpsy`) with NumPy/PyTorch adapters |
+| [`examples/zenpsy-examples`](examples/zenpsy-examples/Cargo.toml) | End-to-end compiling adapter and CMS conversion examples |
+
+Design notes live in [`docs/zenpsy-resource-planning.md`](docs/zenpsy-resource-planning.md), [`docs/zenpsy-map-and-codec-contract.md`](docs/zenpsy-map-and-codec-contract.md), and [`docs/zenpsy-cues-and-pytorch-bridge.md`](docs/zenpsy-cues-and-pytorch-bridge.md).
+
+## CLI quick start
+
 Compare one reference image with many candidates using SSIMULACRA2 and
 Butteraugli. The CLI groups pairs by reference, plans memory before decoding
 and prints the primary score of each selected metric.

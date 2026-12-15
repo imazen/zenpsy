@@ -8,13 +8,11 @@ publish = false
 
 [dependencies]
 almost-enough = "0.4"
-butteraugli = { git = "https://github.com/imazen/butteraugli.git", rev = "001085a961d5ae1bb7627aa247a0d572aeef1985", default-features = false, features = ["rayon", "zenpsy"] }
-zenpixels-convert = { path = "../../zenpixels-convert", features = ["cms-lcms"] }
+butteraugli = { version = "0.10.0", default-features = false, features = ["rayon", "zenpsy"] }
+zenpixels-convert = { version = "0.6.1", features = ["cms-lcms"] }
 zenpsy-api = { path = "../../zenpsy-api", features = ["std"] }
 
-# Unify transitive `zenpsy-api` and `zenpixels` dependencies from external metric
-# crates (such as `butteraugli`) with the local workspace crates in this repo.
+# Unify transitive `zenpsy-api` dependencies from external metric crates
+# (such as `butteraugli`) with the local workspace crate in this repo.
 [patch.crates-io]
-zenpixels = { path = "../../zenpixels" }
-zenpixels-convert = { path = "../../zenpixels-convert" }
 zenpsy-api = { path = "../../zenpsy-api" }

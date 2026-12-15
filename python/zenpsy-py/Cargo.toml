@@ -4,7 +4,7 @@ version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/imazen/zenpixels"
+repository = "https://github.com/imazen/zenpsy"
 description = "Python bindings for zenpsy-api image quality metrics, spatial maps, and visual cues"
 
 [lib]
@@ -15,4 +15,4 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py39"] }
 numpy = "0.30.0"
 zenpsy-api = { path = "../../zenpsy-api", features = ["std", "implementer-helpers", "convert"] }
-zenpixels = { path = "../../zenpixels", features = ["std", "icc"] }
+zenpixels = { version = "0.6.0", features = ["std", "icc"] }

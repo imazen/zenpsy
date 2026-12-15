@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path examples/zenpsy-examples/Cargo.toml -- --check
+
+  clippy-docs:
+    name: Clippy & Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked -p zenpsy-api --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy --locked -p zenpsy-runner --all-targets --no-default-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
+
+  test-core:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - windows-latest
+          - windows-11-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p zenpsy-api --no-default-features
+      - run: cargo test --locked -p zenpsy-api --all-features
+      - run: cargo test --locked -p zenpsy-testkit --all-features
+      - run: cargo test --locked -p zenpsy-runner --no-default-features
+      - run: cargo test --locked --workspace --all-features
+      - run: cargo test --locked --workspace --doc --all-features
+
+  examples:
+    name: zenpsy-api examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --manifest-path examples/zenpsy-examples/Cargo.toml --all-targets -- -D warnings
+      - run: cargo run --locked --manifest-path examples/zenpsy-examples/Cargo.toml --example generic_scoring
+      - run: cargo run --locked --manifest-path examples/zenpsy-examples/Cargo.toml --example butteraugli_adapter
+      - run: cargo run --locked --manifest-path examples/zenpsy-examples/Cargo.toml --example cms_convert
+
+  wasm:
+    name: WASM (wasm32-wasip1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1,wasm32-unknown-unknown
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p zenpsy-api --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check --locked -p zenpsy-api --no-default-features --target wasm32-wasip1
+      - run: cargo test --locked -p zenpsy-api --no-default-features --target wasm32-wasip1 --lib --test contract --test erased --test maps_nr --test output_keys --test planar
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+
+  msrv:
+    name: MSRV (1.89 / 1.93)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p zenpsy-api --no-default-features
+      - run: cargo check --locked -p zenpsy-api --all-features
+      - run: cargo check --locked -p zenpsy-testkit
+      - run: cargo check --locked -p zenpsy-runner --no-default-features
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - run: cargo check --locked -p zenpsy-cli
+
+  feature-powerset:
+    name: Feature powerset
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-hack
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo hack check -p zenpsy-api -p zenpsy-testkit --feature-powerset --no-dev-deps --exclude-features default
+      - run: cargo hack check -p zenpsy-runner --feature-powerset --no-dev-deps --exclude-features default

@@ -1,8 +1,8 @@
-# zenpsy-testkit [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenpixels/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/imazen/zenpixels/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenpsy-testkit?style=flat-square)](https://crates.io/crates/zenpsy-testkit) [![docs.rs](https://img.shields.io/docsrs/zenpsy-testkit/latest?style=flat-square)](https://docs.rs/zenpsy-testkit/latest/zenpsy_testkit/) [![deps.rs](https://deps.rs/crate/zenpsy-testkit/latest/status.svg?style=flat-square)](https://deps.rs/crate/zenpsy-testkit) [![MSRV](https://img.shields.io/badge/MSRV-1.88-52525b?style=flat-square)](https://github.com/imazen/zenpixels/blob/main/zenpsy-testkit/Cargo.toml) [![license](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue?style=flat-square)](#license--support)
+# zenpsy-testkit [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenpsy/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/imazen/zenpsy/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenpsy-testkit?style=flat-square)](https://crates.io/crates/zenpsy-testkit) [![docs.rs](https://img.shields.io/docsrs/zenpsy-testkit/latest?style=flat-square)](https://docs.rs/zenpsy-testkit/latest/zenpsy_testkit/) [![deps.rs](https://deps.rs/crate/zenpsy-testkit/latest/status.svg?style=flat-square)](https://deps.rs/crate/zenpsy-testkit) [![MSRV](https://img.shields.io/badge/MSRV-1.88-52525b?style=flat-square)](https://github.com/imazen/zenpsy/blob/main/zenpsy-testkit/Cargo.toml) [![license](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue?style=flat-square)](#license--support)
 
 Ready-made conformance test suite for crates implementing
-[`zenpsy-api`](https://github.com/imazen/zenpixels/blob/main/zenpsy-api/README.md)
-image quality metrics (both crates live in the [`zenpixels`](https://github.com/imazen/zenpixels)
+[`zenpsy-api`](https://github.com/imazen/zenpsy/blob/main/zenpsy-api/README.md)
+image quality metrics (both crates live in the [`zenpsy`](https://github.com/imazen/zenpsy)
 repository).
 
 Add `zenpsy-testkit` under `[dev-dependencies]` to catch common API contract

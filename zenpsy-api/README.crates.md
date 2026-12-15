@@ -18,7 +18,7 @@ zenpsy-api = "0.1"
 almost-enough = "0.4" # optional: cross-thread cancellation token (`Stopper`)
 ```
 
-Wrap decoded buffers in `FrameView`, then call `zenpsy_api::score` (one-shot) or `zenpsy_api::prepare_reference` (precompute reference once). Chain `EvalOpts` for thread caps, cooperative cancellation, and opt-in heatmaps (full compiling sample in [`examples/zenpsy-examples/examples/generic_scoring.rs`](https://github.com/imazen/zenpixels/blob/main/examples/zenpsy-examples/examples/generic_scoring.rs)):
+Wrap decoded buffers in `FrameView`, then call `zenpsy_api::score` (one-shot) or `zenpsy_api::prepare_reference` (precompute reference once). Chain `EvalOpts` for thread caps, cooperative cancellation, and opt-in heatmaps (full compiling sample in [`examples/zenpsy-examples/examples/generic_scoring.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/generic_scoring.rs)):
 
 ```rust,ignore
 use std::error::Error;
@@ -66,7 +66,7 @@ fn score_many<M: Metric + PrepareReference>(
 Enable `butteraugli`'s `zenpsy` feature (`default-features = false` drops
 `imgref`/`rgb`) and pass `butteraugli::ButteraugliMetric` into the same
 `prepare_reference` / `score` flow (full compiling sample in
-[`examples/zenpsy-examples/examples/butteraugli_adapter.rs`](https://github.com/imazen/zenpixels/blob/main/examples/zenpsy-examples/examples/butteraugli_adapter.rs)):
+[`examples/zenpsy-examples/examples/butteraugli_adapter.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/butteraugli_adapter.rs)):
 
 ```toml
 [dependencies]
@@ -143,7 +143,7 @@ For ICC-tagged `RGBA16` or CMYK inputs, refuse
 unknown/untagged color spaces explicitly and convert via
 [`zenpixels-convert`](https://github.com/imazen/zenpixels/blob/main/zenpixels-convert/README.md)
 with the pure-Rust `cms-lcms` backend first (full compiling sample in
-[`examples/zenpsy-examples/examples/cms_convert.rs`](https://github.com/imazen/zenpixels/blob/main/examples/zenpsy-examples/examples/cms_convert.rs)):
+[`examples/zenpsy-examples/examples/cms_convert.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/cms_convert.rs)):
 
 ```toml
 [dependencies]
@@ -278,7 +278,7 @@ impl Metric for MeanAbsDiff {
   map-request checks (`helpers::validate_map_request`), and a checked result
   container (`helpers::Assessment`).
 - Test your metric automatically with
-  [`zenpsy-testkit`](https://github.com/imazen/zenpixels/blob/main/zenpsy-testkit/README.md).
+  [`zenpsy-testkit`](https://github.com/imazen/zenpsy/blob/main/zenpsy-testkit/README.md).
 
 ## More capabilities
 
@@ -289,11 +289,11 @@ impl Metric for MeanAbsDiff {
 | Single-image (no-reference) metrics | `zenpsy_api::score_image(&mut metric, &image, opts)` or wrap in `PairedNoReference` for pair callers |
 | Per-pixel error heatmaps & map-only RDO | `EvalOpts::new().with_native_map()`, `.with_map("key")`, `.with_maps(&[...])` (`MapRequest::NamedSet`), or map-only `.with_map_only` / `.with_maps_only` / `.with_skip_scores(true)` (standard keys: `DIAGNOSTIC_DETAIL_LOSS_KEY`, `DIAGNOSTIC_ARTIFACT_KEY`, `DIAGNOSTIC_MASKING_KEY`) |
 | Spatial map normalization & tile pooling | Tag `ScoreSpec` with `ScoreScale` (`Psychophysical` vs `LinearEnergy`), `MapNormalization` (`Density` vs `AdditiveShare`), and `SpatialPooling` (`Mean` / `Lp` / `Max`); call `Evaluation::linear_energy_score()`, `PreparedReference::{score_specs, map_specs}`, and `MapView::visit_rect_densities` / `mean_rect_density` / `max_rect_density` |
-| Visual cues & salience DI | `zenpsy_api::cues` (`CueModel`, `PrepareCueModel`, `PrecomputedCues`, `CueView`, `SemanticRegion`, `analyze_cues`) + `MapView::cue_weighted_mean_rect_density` (see [`docs/zenpsy-cues-and-pytorch-bridge.md`](https://github.com/imazen/zenpixels/blob/main/docs/zenpsy-cues-and-pytorch-bridge.md)) |
+| Visual cues & salience DI | `zenpsy_api::cues` (`CueModel`, `PrepareCueModel`, `PrecomputedCues`, `CueView`, `SemanticRegion`, `analyze_cues`) + `MapView::cue_weighted_mean_rect_density` (see [`docs/zenpsy-cues-and-pytorch-bridge.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-cues-and-pytorch-bridge.md)) |
 | Lightweight RGB metric adapter | `SimpleRgbMetric` + `SimpleRgbAdapter` (wrap a minimal RGB8/RGBF32 scorer as a full `Metric + PrepareReference`) |
 | `FrameView` ↔ `zenpixels` signal interop | `FrameView::as_signal()` and `From<FrameView> for ImageSignalView` (for direct `zenpixels-convert::ConvertPlan` use) |
 | Cancellation, timeouts, or pixel/thread caps | `EvalOpts::new().with_pulse(pulse)` (using `how_far::Pulse`), `.with_max_pixels(n)`, `.with_max_threads(n)` |
-| Pre-allocation RAM/VRAM/time planning | `plan_score`, `plan_prepare`, `PreparedReference::plan_score` / `plan_region` / `plan_patch_session`, `ResourcePlan::combine_warm`, `at_cores` (see [`docs/zenpsy-resource-planning.md`](https://github.com/imazen/zenpixels/blob/main/docs/zenpsy-resource-planning.md)) |
+| Pre-allocation RAM/VRAM/time planning | `plan_score`, `plan_prepare`, `PreparedReference::plan_score` / `plan_region` / `plan_patch_session`, `ResourcePlan::combine_warm`, `at_cores` (see [`docs/zenpsy-resource-planning.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-resource-planning.md)) |
 | Encoder block-level optimization loops | `PreparedReference::prepare_region` (independent local tiles) or `PreparedReference::prepare_patch_session` (`probe_patch`, `apply_patch`, `try_patch` for full-frame incremental updates across patch borders) |
 
 ## Designing & Using Spatial Maps in Encoders
@@ -309,7 +309,7 @@ with `zenpsy_testkit::check_map_semantics`.
 Codecs own **rate-distortion adaptation**: degree-1 power-law calibration, AM-GM block
 equilibrium, codec-specific distance-to-target tables `T(d)`, stream-faithful in-loop
 reconstruction, and heterogeneous cross-metric veto policies. See
-[`docs/zenpsy-map-and-codec-contract.md`](https://github.com/imazen/zenpixels/blob/main/docs/zenpsy-map-and-codec-contract.md)
+[`docs/zenpsy-map-and-codec-contract.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-map-and-codec-contract.md)
 for the complete contract and a six-role JPEG XL VarDCT case study.
 
 ## Features
