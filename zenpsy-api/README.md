@@ -57,6 +57,9 @@ fn score_many<M: Metric + PrepareReference>(
 }
 ```
 
+For protected datasets, see [held-out evaluation](../docs/GOVERNED_EVALUATION.md)
+for frame preparation, score-only output, and the runner boundary.
+
 ## Swapping in a concrete metric
 
 ### Butteraugli (`butteraugli`, feature `zenpsy`)
