@@ -11,10 +11,13 @@ use std::{
 use whereat::prelude::*;
 use zencodec::{
     ResourceLimits, ThreadingPolicy,
-    decode::DynDecoderConfig,
+    decode::{DynDecoderConfig, SourceColor},
     estimate::{ComputeEnvironment, ImageCharacteristics},
 };
-use zenpixels::{PixelBuf, PixelFormat};
+use zenpixels::{
+    ColorSpace, HdrMetadata, PixelBuf, PixelFormat, Primaries, SampleLayout, SignalRange, Transfer,
+    icc::{IccIdentification, IdentificationUse},
+};
 use zenpsy_api::FrameSpec;
 use zenpsy_runner::{
     archive::{self, Selector},
@@ -39,6 +42,80 @@ fn decoder(path: &str) -> Result<Box<dyn DynDecoderConfig>> {
         "webp" => Box::new(zenwebp::zencodec::WebpDecoderConfig::default()),
         _ => return Err(format!("unsupported image {path}").into()),
     })
+}
+
+fn probe_layout(info: &zencodec::ImageInfo) -> SampleLayout {
+    let high_depth = info.source_color.bit_depth.is_some_and(|b| b > 8);
+    let gray = info
+        .source_color
+        .channel_count
+        .is_some_and(|c| c == 1 || c == 2);
+    match (gray, info.has_alpha, high_depth) {
+        (true, false, false) => SampleLayout::GRAY8,
+        (true, true, false) => SampleLayout::GRAYA8,
+        (true, false, true) => SampleLayout::GRAY16,
+        (true, true, true) => SampleLayout::GRAYA16,
+        (false, false, false) => SampleLayout::RGB8,
+        (false, true, false) => SampleLayout::RGBA8,
+        (false, false, true) => SampleLayout::RGB16,
+        (false, true, true) => SampleLayout::RGBA16,
+    }
+}
+
+fn resolve_local_format(layout: SampleLayout, sc: &SourceColor) -> Result<PixelFormat> {
+    let fmt = zencodec::helpers::pixel_format_for_decoded_pixels(layout, sc, None)
+        .map_err(|e| format!("unsupported color metadata: {e}"))?;
+    match fmt.color() {
+        ColorSpace::Icc { profile, alpha, .. } => {
+            let Some(id) = IccIdentification::from_icc(profile) else {
+                return Err(
+                    "unrecognized ICC profile requires a CMS backend before scoring".into(),
+                );
+            };
+            if id.valid_use() != IdentificationUse::MatrixTrcSubstitution {
+                return Err(
+                    "ICC profile requires a full CMS transform (not matrix+TRC substitutable)"
+                        .into(),
+                );
+            }
+            let cs = if layout.order().is_gray_family() {
+                ColorSpace::gray(id.transfer(), SignalRange::Full, *alpha, sc.diffuse_white)
+            } else {
+                ColorSpace::rgb(
+                    id.primaries(),
+                    id.transfer(),
+                    SignalRange::Full,
+                    *alpha,
+                    sc.diffuse_white,
+                )
+            };
+            Ok(PixelFormat::new(layout, cs)?)
+        }
+        ColorSpace::Rgb {
+            primaries: Primaries::Unknown,
+            ..
+        }
+        | ColorSpace::Rgb {
+            transfer: Transfer::Unknown,
+            ..
+        }
+        | ColorSpace::Gray {
+            transfer: Transfer::Unknown,
+            ..
+        } => Err("unknown color primaries or transfer cannot be scored safely".into()),
+        _ => Ok(fmt),
+    }
+}
+
+fn local_hdr_metadata(sc: &SourceColor) -> Option<HdrMetadata> {
+    if sc.content_light_level.is_some() || sc.mastering_display.is_some() {
+        Some(HdrMetadata::new(
+            sc.content_light_level,
+            sc.mastering_display,
+        ))
+    } else {
+        None
+    }
 }
 
 pub struct Set {
@@ -100,9 +177,17 @@ impl Item<'_> {
                         .with_max_pixels(self.spec.pixels().unwrap())
                         .with_threading(ThreadingPolicy::Sequential),
                 );
-                job.into_decoder(Cow::Owned(data), &[])?
-                    .decode()?
-                    .into_buffer()
+                let output = job.into_decoder(Cow::Owned(data), &[])?.decode()?;
+                let sc = output.info().source_color.clone();
+                let mut frame = output.into_buffer();
+                let fmt = resolve_local_format(frame.format().layout(), &sc)?;
+                if frame.format() != &fmt {
+                    frame = frame.with_format(fmt)?;
+                }
+                if let Some(hdr) = local_hdr_metadata(&sc) {
+                    frame = frame.with_hdr(hdr);
+                }
+                frame
             }
         };
         if (frame.width(), frame.height()) != self.spec.size() {
@@ -135,6 +220,7 @@ impl Inputs {
     pub fn item(&self, name: &str) -> Result<Item<'_>> {
         let mut entry = None;
         let mut estimate = 0;
+        let mut has_hdr = false;
         let (w, h, fmt, len) = if let Some((path, id)) = name.split_once('#') {
             let set = &self.sets[path];
             let selector = if let Some(n) = id.strip_prefix("name:") {
@@ -147,20 +233,22 @@ impl Inputs {
             let e = archive::find(&mut set.reader(), selector).at_crate(crate::at_crate_info())?;
             let s = e.summary();
             let mut dims = (s.width, s.height);
-            let fmt = if dims.0 == 0 || dims.1 == 0 {
+            let fmt = if dims.0 != 0 && dims.1 != 0 {
+                if let Some(f) = archive::format_from_summary(&s) {
+                    f
+                } else {
+                    let mut reader = set.reader();
+                    let image = imij::region::RegionReader::open(reader.entry_source(&e)?)?;
+                    let info = image.info();
+                    dims = (info.width(), info.height());
+                    archive::format(info)?
+                }
+            } else {
                 let mut reader = set.reader();
                 let image = imij::region::RegionReader::open(reader.entry_source(&e)?)?;
                 let info = image.info();
-                dims = (info.width, info.height);
+                dims = (info.width(), info.height());
                 archive::format(info)?
-            } else {
-                match (s.channels, s.sample) {
-                    (4, 0) => PixelFormat::RGBA8_SRGB,
-                    (3, 1) => PixelFormat::RGB16_SRGB,
-                    (4, 1) => PixelFormat::RGBA16_SRGB,
-                    (3, 5) => PixelFormat::RGBF32_LINEAR,
-                    _ => PixelFormat::RGB8_SRGB,
-                }
             };
             let len = e.len();
             entry = Some((set, e));
@@ -172,16 +260,16 @@ impl Inputs {
             }
             let bytes = read(name, len)?;
             if matches!(ext(name).as_str(), "imij" | "imi") {
-                let i = imij::header(&bytes)?.info;
-                (i.width, i.height, archive::format(&i)?, len)
+                let (i, meta) = imij::probe(&bytes)?;
+                has_hdr =
+                    meta.content_light_level().is_some() || meta.mastering_display().is_some();
+                (i.width(), i.height(), archive::format(&i)?, len)
             } else {
                 let config = decoder(name)?;
                 let i = config.dyn_job().probe(&bytes)?;
-                let fmt = if i.has_alpha {
-                    PixelFormat::RGBA8_SRGB
-                } else {
-                    PixelFormat::RGB8_SRGB
-                };
+                let layout = probe_layout(&i);
+                let fmt = resolve_local_format(layout, &i.source_color)?;
+                has_hdr = local_hdr_metadata(&i.source_color).is_some();
                 let image = ImageCharacteristics::new(i.width, i.height, fmt.clone());
                 let est = config.estimate_decode_resources(
                     &image,
@@ -194,7 +282,7 @@ impl Inputs {
                 (i.width, i.height, fmt, len)
             }
         };
-        let spec = FrameSpec::packed(w, h, fmt);
+        let spec = FrameSpec::packed(w, h, fmt).with_hdr(has_hdr);
         let decode_bytes = estimate.max(
             spec.pixels()
                 .unwrap()
@@ -377,10 +465,7 @@ pub fn collect(args: &Args, ram: u64) -> Result<Inputs> {
         let mut listing = reader.listing()?;
         while let Some(e) = listing.next(&mut reader)? {
             let id = if args.match_by == "filename" {
-                format!(
-                    "name:{}",
-                    e.metadata().filename.as_deref().ok_or("unnamed entry")?
-                )
+                format!("name:{}", e.metadata().filename().ok_or("unnamed entry")?)
             } else {
                 e.key().to_string()
             };

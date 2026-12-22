@@ -70,11 +70,19 @@ before decoding its primary image.
   filesystem block rounding and directory overhead. Zero disables disk
   payloads and speculative CLI reads. To disable only lookahead, set
   `--prefetch-bytes 0`.
-- `--format table|json|csv` selects output. `--maps` opts into native
-  primary maps, written as row-major little-endian f32 in `--map-dir`
+- `--format table|json|csv` selects output. `--all-scores` emits every declared
+  scalar score per metric rather than only the primary score. `--maps` opts into
+  native primary maps, written as row-major little-endian f32 in `--map-dir`
   (default `maps`). Names contain the zero-based output row and dimensions.
   Existing files are protected. `--max-map-bytes` defaults to 64 MiB per run
   and is separate from the cache quota.
+- `--intensity-target <nits>` sets Butteraugli's display luminance target
+  (default 80 for SDR; pass `203` for BT.2408 HDR). `--hdr-diffuse-white <nits>`
+  opts into anchoring PQ/HLG frames to an explicit diffuse-white level when
+  converting HDR inputs to unclamped linear BT.709 for metrics without native
+  HDR support (omitting it fails closed for non-native HDR metrics).
+  `--zensim-profile a|b` and `--zensim-hdr pq|hlg|linear` configure the optional
+  `zensim` metric.
 
 ## Library
 
@@ -87,13 +95,19 @@ Shareable references can run concurrent lanes. Use `Erased::enable_sync`
 when the prepared type supports it. A declined shared evaluation retries
 serially on the same cache.
 
-The planner queries each metric for native format admission, then tries
-linear sRGB float and sRGB byte layouts. Packed conversions share storage
-per frame. Alpha is composited over black in linear light when dropping it.
-Planar inputs require native support. The IMI bridge passes native-endian
-sample storage with explicit CICP checks. It accepts sRGB integer and linear
-sRGB float layouts and refuses unsupported signals, ICC, HDR metadata,
-non-straight alpha and pending orientation.
+The planner queries each metric for native format admission (preserving
+native PQ/HLG and wide-gamut layouts when the metric admits them), then tries
+unclamped linear BT.709 float (`RGBF32_LINEAR` via `GamutPolicy::PreserveExtended`)
+and sRGB byte layouts (for SDR inputs only; HDR inputs never fall back to 8-bit
+sRGB and require explicit `Runner::with_hdr_diffuse_white` before linearization).
+Packed conversions share storage per frame. Alpha is composited over black in
+linear light when dropping it. Planar inputs require native support. The IMI
+bridge inspects H.273 CICP, diffuse white, and HDR static metadata (`cLLI` and
+`mDCV`) from archive headers and index summaries, passing native-endian U8,
+U16, F16, and F32 RGB/Gray layouts across BT.709, Display P3, and BT.2020
+(sRGB, linear, PQ, and scene HLG). Local PNG, JPEG, and WebP inputs similarly
+preserve CICP, HDR metadata, and recognized matrix+TRC ICC profiles, refusing
+unrecognized ICC profiles, non-straight alpha, and pending orientation.
 
 Progress counts completed candidates. Metrics and conversion receive
 cooperative cancellation. Loaders and callbacks must also cooperate.
@@ -107,11 +121,11 @@ The runner uses Rust 1.89+ and the CLI uses Rust 1.93+. Both use the standard
 library. Disabling default runner features removes disk caching. The default
 runner dependency tree uses registry packages only and contains no concrete
 metrics. `http` adds the ureq Rustls client and `imijset` adds the pinned
-IMI packages. Cargo resolves optional dependencies in the shared lockfile,
-so a fresh workspace may fetch Git sources even for a core-only build.
+IMI packages (natively on `zenpixels` 0.6). Cargo resolves optional dependencies
+in the shared lockfile, so a fresh workspace may fetch Git sources even for a
+core-only build.
 
 The CLI enables `fast-ssim2` and `butteraugli` by default. The optional
-`zensim` feature provides Profile A via `--metrics zensim`. The pinned
+`zensim` feature provides Profile A or B via `--metrics zensim`. The pinned
 adapter supports the workspace's `zenpsy-api` 0.1.2 map requests and
-score selection. The workspace patch supplies IMI's older pixel dependency
-alongside the runner's zenpixels 0.6.
+score selection.

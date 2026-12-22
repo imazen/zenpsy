@@ -1,7 +1,52 @@
 use crate::api::*;
 use std::num::NonZeroUsize as Nz;
 use whereat::prelude::*;
-use zenpixels::formats;
+use zenpixels::{AlphaMode, DiffuseWhite, PixelFormat, SampleLayout, formats};
+
+pub(crate) fn is_hdr_spec(spec: &FrameSpec) -> bool {
+    if spec.has_hdr() {
+        return true;
+    }
+    match spec.layout() {
+        FrameLayoutSpec::Packed(fmt) => {
+            fmt.color().is_hdr() || fmt.color().diffuse_white().is_some()
+        }
+        FrameLayoutSpec::Planar(p) => p
+            .color()
+            .is_some_and(|c| c.is_hdr() || c.diffuse_white().is_some()),
+        _ => false,
+    }
+}
+
+fn fallback_specs(input: &FrameSpec, hdr_diffuse_white: Option<DiffuseWhite>) -> Vec<FrameSpec> {
+    let FrameLayoutSpec::Packed(in_fmt) = input.layout() else {
+        return Vec::new();
+    };
+    if input.orientation() != zenpixels::Orientation::Identity {
+        return Vec::new();
+    }
+    let (w, h) = input.size();
+    let mut out = Vec::new();
+    if is_hdr_spec(input) {
+        if in_fmt.layout() != SampleLayout::RGBF32
+            && in_fmt.color().is_rgb()
+            && matches!(in_fmt.color().alpha(), AlphaMode::None | AlphaMode::Opaque)
+            && let Ok(wide_fmt) = PixelFormat::new(
+                SampleLayout::RGBF32,
+                in_fmt.color().clone().with_alpha(AlphaMode::None),
+            )
+        {
+            out.push(FrameSpec::packed(w, h, wide_fmt).with_hdr(input.has_hdr()));
+        }
+        if hdr_diffuse_white.is_some() {
+            out.push(FrameSpec::packed(w, h, formats::RGBF32_LINEAR.clone()));
+        }
+    } else {
+        out.push(FrameSpec::packed(w, h, formats::RGBF32_LINEAR.clone()));
+        out.push(FrameSpec::packed(w, h, formats::RGB8_SRGB.clone()));
+    }
+    out
+}
 
 /// Process budget available to this group. Units are bytes and logical CPUs.
 #[derive(Debug, Clone, Copy)]
@@ -245,6 +290,7 @@ pub struct Runner<'a> {
     pub(crate) maps: bool,
     pub(crate) fixed: u64,
     pub(crate) per_lane: u64,
+    pub(crate) hdr_diffuse_white: Option<DiffuseWhite>,
 }
 
 impl<'a> Runner<'a> {
@@ -255,6 +301,7 @@ impl<'a> Runner<'a> {
             maps: false,
             fixed: 0,
             per_lane: 0,
+            hdr_diffuse_white: None,
         }
     }
     pub fn with_metric(mut self, primary: Backend<'a>, alternatives: Vec<Backend<'a>>) -> Self {
@@ -264,6 +311,13 @@ impl<'a> Runner<'a> {
     }
     pub fn with_maps(mut self, enable: bool) -> Self {
         self.maps = enable;
+        self
+    }
+    /// Explicitly anchor HDR PQ/HLG inputs to a relative-linear diffuse white
+    /// (for example `DiffuseWhite::BT2408` = 203 nits) so linear-BT.709-only
+    /// metrics can score HDR inputs without guessing luminance scaling.
+    pub fn with_hdr_diffuse_white(mut self, white: DiffuseWhite) -> Self {
+        self.hdr_diffuse_white = Some(white);
         self
     }
     /// Reserve caller-owned frames, decoder scratch, prefetch and output buffers.
@@ -339,13 +393,11 @@ impl<'a> Runner<'a> {
     pub(crate) fn reservation(&self, p: &Plan, input: &FrameSpec) -> MetricResult<(u64, u64)> {
         let mut bpp = 0u64;
         for (i, spec) in p.specs.iter().enumerate() {
-            if spec.layout() != input.layout() && !p.specs[..i].contains(spec) {
-                bpp += if matches!(spec.layout(),FrameLayoutSpec::Packed(f) if f==&formats::RGB8_SRGB)
-                {
-                    3
-                } else {
-                    12
-                };
+            if (spec.layout() != input.layout() || spec.has_hdr() != input.has_hdr())
+                && !p.specs[..i].contains(spec)
+                && let FrameLayoutSpec::Packed(f) = spec.layout()
+            {
+                bpp += f.layout().bytes_per_pixel() as u64;
             }
         }
         let bytes = input
@@ -360,13 +412,13 @@ impl<'a> Runner<'a> {
 
     fn estimate(&self, p: &mut Plan, input: &FrameSpec) -> MetricResult<()> {
         // The API exposes format admission through resource queries. Prefer
-        // native input, then linear RGB, then sRGB for byte-only metrics.
-        let can_convert = matches!(input.layout(), FrameLayoutSpec::Packed(_))
-            && !input.has_hdr()
-            && input.orientation() == zenpixels::Orientation::Identity;
+        // native input; for SDR fall back to unclamped linear BT.709 then sRGB8;
+        // for HDR try lossless same-color-space F32 widening, and only linearize
+        // when the caller explicitly configured `hdr_diffuse_white`.
+        let fallbacks = fallback_specs(input, self.hdr_diffuse_white);
         for (i, chain) in self.chains.iter().enumerate() {
             let backend = &chain[p.choices[i]];
-            let mut formats = [&formats::RGBF32_LINEAR, &formats::RGB8_SRGB].into_iter();
+            let mut next_fallback = fallbacks.iter();
             loop {
                 let q = p.query(i, self.maps);
                 let result = match backend {
@@ -384,9 +436,11 @@ impl<'a> Runner<'a> {
                         p.charge(i, eval, false)?;
                         break;
                     }
-                    Err(e) if e.error().kind() == ErrorKind::UnsupportedInput && can_convert => {
-                        let fmt = formats.next().ok_or(e)?;
-                        p.specs[i] = FrameSpec::packed(input.width(), input.height(), fmt.clone());
+                    Err(e) if e.error().kind() == ErrorKind::UnsupportedInput => {
+                        let Some(spec) = next_fallback.next() else {
+                            return Err(e);
+                        };
+                        p.specs[i] = spec.clone();
                     }
                     Err(e) => return Err(e),
                 }
