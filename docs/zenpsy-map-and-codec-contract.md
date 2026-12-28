@@ -11,12 +11,12 @@ A perceptual metric crate and an image encoder optimize different sides of the r
 
 | Responsibility | Owned by `zenpsy-api` & IQA Crates | Owned by Codecs (and `zencodec` Playbook) |
 | :--- | :--- | :--- |
-| **Color & geometry honesty** | Strict `FrameView` format/color/orientation/HDR admission; explicit display preset in `MetricId` | Stream-faithful internal reconstruction matching decoded pixels |
+| **Color & geometry honesty** | Strict `FrameView` format/color/orientation/HDR admission; advisory `Metric::preferred_input_format()`; explicit display preset in `MetricId` | Stream-faithful internal reconstruction matching decoded pixels |
 | **Polarity & identity anchor** | `Direction`, finite `perfect`, `ScoreSpec::loss()`, exact `0.0` at identity | Target distance `T(d)` / `T(d, display)` calibration curves |
-| **Scalar linearity** | Emit both headline `ScoreScale::Psychophysical` and pre-compression `ScoreScale::LinearEnergy` (`Evaluation::linear_energy_score`) | Chain-rule `λ_E = λ_score / |df/dE(E_0)|` and Lagrangian rate weighting |
+| **Scalar linearity & pooling** | Emit both headline `ScoreScale::Psychophysical` and pre-compression `ScoreScale::LinearEnergy`, tag `SpatialPooling`, expose `Evaluation::rdo_score()` / `linear_energy_score()` | Chain-rule `λ_E = λ_score / |df/dE(E_0)|` and Lagrangian rate weighting |
 | **Spatial map normalization** | Declare `MapNormalization::Density` vs `AdditiveShare` vs `DiagnosticField` and native `MapGrid` geometry | Degree-1 `PowerLaw` `(s, α, p)`, AM-GM block equilibrium, `L_p` tile pooling |
-| **Incremental evaluation** | `PrepareReference`, `PrepareRegion`, `PreparePatchSession`, `patch_halo_pixels()`, transactional `try_patch` with `f64` running sums | Transform/quantizer/trellis move generation, rate pricing `ΔR`, and heterogeneous cross-metric veto |
-| **Resource & cancellation** | Accurate `ReferenceMemory` / `patch_session_memory`, `how_far::Pulse` checkpoints (`<= 20 ms`), zero-alloc lending | Folding `ReferenceMemory` into `ResourceEstimate`, fail-closed `ResourceLimits` checks |
+| **Incremental evaluation** | `PrepareReference` (+ `WarmReference::evaluate_shared`), `PrepareRegion` (`region_alignment_pixels`), `PreparePatchSession` (`supports_patch_session`, `patch_halo_pixels`, `patch_alignment_pixels`), transactional `try_patch`, and `StagedPatchSession` (`as_staged_mut`) with `f64` running sums | Transform/quantizer/trellis move generation, rate pricing `ΔR`, and heterogeneous cross-metric veto |
+| **Resource & cancellation** | Accurate `ReferenceMemory` / `patch_session_memory`, `how_far::Pulse` checkpoints (`<= 20 ms`), serial fallback for `EvalOpts::with_max_threads(1)`, zero-alloc lending | Folding `ReferenceMemory` into `ResourceEstimate`, fail-closed `ResourceLimits` checks |
 
 **What `zenpsy-api` deliberately does NOT own:** codec quantization matrices, DCT/wavelet basis projections, entropy bit pricing `ΔR`, codec-specific `distance -> target` tables `T(d)`, or in-loop restoration filter internals.
 
@@ -34,8 +34,10 @@ Human-calibrated headline scores almost always wrap an internal distortion energ
 Inside a regional rate-distortion optimizer (`ΔD + λ · ΔR`), a concave `f(E)` makes a fixed `λ` overspend bits on clean images and underspend on degraded images. Because every metric already computes `E` on the way to `f(E)`, emit **both** scores at zero extra compute cost and tag their `ScoreSpec` in `const` contexts:
 
 - Headline score: `.with_scale(ScoreScale::Psychophysical)` (first in `scores()`, for reporting and calibration).
-- Internal energy: `.with_scale(ScoreScale::LinearEnergy)` (discovered automatically by codecs via `Evaluation::linear_energy_score()`).
+- Internal energy: `.with_scale(ScoreScale::LinearEnergy)` (discovered automatically by codecs via `Evaluation::rdo_score()` and `Evaluation::linear_energy_score()`).
 - Degree-1 perceptual distances (`Butteraugli d`, `Margarine d`): `.with_scale(ScoreScale::PerceptualDistance)`.
+
+Also tag `SpatialPooling` accurately (`Mean`, `Lp(p)`, or `Max`). Whenever a metric's headline score uses `SpatialPooling::Max`, local block edits outside the frame's worst pixel produce an exact `0.0` gradient. `Evaluation::rdo_score()` and `EvaluationRef::rdo_score()` select purely from `ScoreSpec` descriptors (so runtime values such as `+inf` never flip which score is selected between candidates): they pick the first non-`Max` `LinearEnergy` score with finite `perfect` (ordered direction), falling back to the first non-`Max` score with finite `perfect`, and only then to `primary_score()`. List whole-image `LinearEnergy` before per-component energies. Metrics supporting `PreparePatchSession` should emit at least one non-`Max` score so single-block updates move `rdo_score()` (verified by `zenpsy_testkit::check_patch_session`, including PSNR-style metrics with no finite `loss()`).
 
 ### 2.2 Declare Spatial Normalization Explicitly (`MapNormalization`: `Density` vs `AdditiveShare`)
 Spatial error maps fall into two physically incompatible scaling classes:
@@ -60,9 +62,15 @@ Multi-scale Gaussian/Laplacian pyramids introduce three subtle hazards that metr
 - **Asymmetric restoration maps:** Symmetric error maps over-blur micro-textures when guiding in-loop deblocking or edge-preserving filters (EPF). Metrics that internally separate texture erasure (`detail_loss`) from ringing/blocking (`artifact`) should expose them as named `MapNormalization::DiagnosticField` maps so codecs can weight blur higher than mild residual noise.
 
 ### 2.6 Match Execution Traits to Codec Inner-Loop Budgets
-- **Outer full-frame loops (`2–12` calls/frame):** Implement `PrepareReference` + `WarmReference::with_evaluation` (lending scratch buffers with zero per-iteration heap allocation) + `reference_memory`.
-- **Local / row-streamed metrics (e.g., Margarine):** Implement `PrepareRegion` borrowing the parent cache with zero persistent region allocation.
-- **Multi-scale pyramid regional RDO (`10^2–10^4` probes/frame):** Implement `PreparePatchSession` + override `PatchSession::try_patch` using in-place checkpoint + bit-exact rollback on `PatchDecision::Rollback` (eliminating the `2×` probe-then-apply cost).
+- **Advisory input layout (`Metric::preferred_input_format`):** Declare whether your metric processes opaque SDR BT.709 images (`<= 8` bits) fastest as `SrgbU8Packed`, `LinearRgbF32Planar`, or `LinearRgbF32Packed` (default `InputFormatPreference::Unspecified`). Encoders use this speed hint to avoid double-conversion without string-matching `MetricId::family()`, while ignoring it for `> 8`-bit SDR, HDR, wide-gamut, grayscale, or alpha frames (converting explicitly with `zenpsy_api::convert` or `zenpsy_api::alpha` if a metric rejects the native frame).
+- **Single-threaded cap (`EvalOpts::with_max_threads(1)`):** Every metric must accept `n = 1` by running serially rather than refusing with `ErrorKind::UnsupportedRequest` (verified by `zenpsy_testkit::check_max_threads_one`).
+- **Outer full-frame loops (`2–12` calls/frame):** Implement `PrepareReference` + `WarmReference::with_evaluation` (lending scratch buffers with zero per-iteration heap allocation) + `WarmReference::evaluate_shared(&self)` (using per-call scratch so callers can score while a patch session is open or across threads when `Prepared: Sync` without deadlocks) + `reference_memory`.
+- **Local / row-streamed metrics (e.g., Margarine):** Implement `PrepareRegion` borrowing the parent cache with zero persistent region allocation, and declare `region_alignment_pixels()` if pyramid or tile alignment is required (enforced by `PreparedReference::prepare_region` returning `ErrorKind::InvalidInput` on misaligned interior rectangles; partial tiles reaching the frame edge are still permitted).
+- **Multi-scale pyramid regional RDO (`10^2–10^4` probes/frame):** Implement `PreparePatchSession`:
+  - Override `supports_patch_session()` to return `false` for runtime profiles/configurations that do not support patch sessions (and refuse `warm_patch_session` with `UnsupportedRequest`) so encoders fail fast before converting baselines.
+  - Declare `patch_halo_pixels()` (influence radius) and advisory `patch_alignment_pixels()` (fastest alignment; unaligned in-bounds chroma-aligned patches are still accepted) when known.
+  - Override `PatchSession::try_patch` when comparing **one** alternative against the current pixels with in-place checkpoint + bit-exact rollback (eliminating `2×` probe-then-apply work).
+  - When comparing **two or more** alternatives for a block (e.g. filter strengths or block modes), implement `StagedPatchSession` (`stage_patch` returning `StageDecision::{KeepAsBest, Discard}`, `commit_staged`, `discard_staged`, `has_staged`) and override **both** `PatchSession::as_staged` and `as_staged_mut` to return `Some(self)` so generic `P: PreparePatchSession` callers commit the winning candidate with zero recomputation and zero per-probe allocation.
 
 ---
 
@@ -87,6 +95,6 @@ JPEG XL VarDCT demonstrates how a single encoder adapts five published `zenpsy-a
 3. **Why heterogeneous Role 5 judging defeats Goodharting:** Optimizing solely for one metric exploits its blind spots (ringing under coarse `L_1`/`L_4` pooling or peak over-allocation under `L_16`). Pairing a primary `LinearEnergy` ranker (`Ssimulacra2`, `Cvvdp`, or `Margarine` via `PrepareRegion`) with an independent transactional `PatchSession` veto (`ΔE_veto ≤ ε_veto`, rolling back the primary ranker on veto) closes the Goodhart gap at near-zero self-metric cost.
 
 ### Three-Step Onboarding Checklist for a New `zenpsy-api` Metric
-1. **Declare contracts in code:** Tag `ScoreSpec` with `ScoreScale` (emitting both headline and `LinearEnergy` where applicable) and `MapNormalization` (`Density` vs `AdditiveShare`), set accurate `min_size()` / `reference_memory()` / `patch_halo_pixels()`, and pass `zenpsy_testkit::{check_metric, check_map_semantics, check_prepared, check_patch_session}`.
+1. **Declare contracts in code:** Tag `ScoreSpec` with `ScoreScale` (emitting both headline and `LinearEnergy` where applicable), `SpatialPooling`, and `MapNormalization` (`Density` vs `AdditiveShare`), set accurate `preferred_input_format()` / `min_size()` / `reference_memory()` / `region_alignment_pixels()` / `supports_patch_session()` / `patch_halo_pixels()` / `patch_alignment_pixels()`, and pass `zenpsy_testkit::{check_metric, check_max_threads_one, check_map_semantics, check_prepared, check_patch_session, check_staged_patch_session}`.
 2. **Calibrate on a disjoint `≥ 256×256` reference corpus:** Regress `ln(L_p(d_b))` against `ln(T(d))` across `d ∈ [0.5, 5.0]` to obtain `(α, p)` and solve `s` so `median_i geom_mean_b(s · L_p(d_b^α) / T(d)) = 1.00`.
 3. **Verify closed-loop monotonicity and crop invariance:** Assert strict rate decrease (`bytes(1) > bytes(2) > bytes(4)`), strict self-loss increase, bitrate coherence vs baseline, and `< 5%` interior `tile_dist` shift under canvas padding.

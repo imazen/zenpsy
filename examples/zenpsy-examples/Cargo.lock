@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "zenpsy-api"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "archmage",
  "enough",

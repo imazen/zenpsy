@@ -23,7 +23,7 @@ publish = false
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 whereat = "0.1.5"
 how-far = "0.1.0"
-zenpsy-api = { path = "zenpsy-api", version = "0.1.2", features = ["std"] }
+zenpsy-api = { path = "zenpsy-api", version = "0.1.3", features = ["std"] }
 zenpixels = { version = "0.6.0", features = ["std"] }
 tempfile = "3"
 imij = { git = "https://github.com/imazen/imi", rev = "cd2d63381419eadcd26f8f79e7b75233b9be8117", default-features = false, features = ["std", "extended"] }

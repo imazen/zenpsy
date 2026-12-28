@@ -342,7 +342,7 @@
 //! | [`NoReferenceMetric`] | [`score_image`] | Score a single image alone (wrap in [`PairedNoReference`] for pair callers) |
 //! | [`PrepareReference`] + [`WarmReference`] | [`prepare_reference`] → [`PreparedReference`] | Precompute reference work once and score many candidates |
 //! | [`PrepareRegion`] | [`PreparedReference::prepare_region`] | Score local rectangular tiles against a prepared reference |
-//! | [`PreparePatchSession`] + [`PatchSession`] | [`PreparedReference::prepare_patch_session`] → [`PreparedPatchSession`] | Incremental full-frame dirty-rectangle updates for encoders |
+//! | [`PreparePatchSession`] + [`PatchSession`] (+ optional [`StagedPatchSession`]) | [`PreparedReference::prepare_patch_session`] → [`PreparedPatchSession`] | Incremental full-frame block updates (including staging the best of two or more alternatives without recomputing on commit) for encoders |
 //! | Any RGB metric + `alpha::normalize` | `alpha::normalize` (feature `alpha`) | Composite SDR alpha frames onto the canonical linear noise matte (zero-copy on opaque) |
 //! | Any of the above + [`Erased::new`] | [`DynMetric`], [`DynPrepareReference`] | Store different metric types behind `dyn` |
 //! | [`cues::CueModel`] / [`cues::PrepareCueModel`] | [`cues::analyze_cues`] | Extract spatial importance cues and semantic regions (or inject [`cues::PrecomputedCues`]) |
@@ -352,7 +352,7 @@
 //! - **Cold / one-shot:** scoring via [`score`] with no precomputed reference cache.
 //! - **Prepared / warm reference:** a [`PreparedReference`] holding reusable precomputed reference state.
 //! - **Loss ([`Score::loss`]):** non-negative, lower-is-better distance from the metric's `perfect` value (`0.0` = identical to perfect; not bounded to `[0, 1]`; `None` if no finite perfect value is defined).
-//! - **Scale linearity ([`ScoreScale`]):** whether a scalar is a compressed [`ScoreScale::Psychophysical`] headline score, a degree-1 [`ScoreScale::PerceptualDistance`], or a pre-compression [`ScoreScale::LinearEnergy`] suitable for regional Lagrangian RDO (`ΔE + λ · ΔR` via [`Evaluation::linear_energy_score`]).
+//! - **Scale linearity ([`ScoreScale`]):** whether a scalar is a compressed [`ScoreScale::Psychophysical`] headline score, a degree-1 [`ScoreScale::PerceptualDistance`], or a pre-compression [`ScoreScale::LinearEnergy`] suitable for regional Lagrangian RDO (`ΔE + λ · ΔR` via [`Evaluation::rdo_score`] / [`Evaluation::linear_energy_score`]).
 //! - **Heatmap / map ([`MapView`]):** optional 2D spatial error grid requested via [`EvalOpts::with_native_map`] or [`EvalOpts::with_map`], carrying explicit [`MapNormalization`] ([`MapNormalization::Density`] vs [`MapNormalization::AdditiveShare`]) and conservative tile-overlap pooling via [`MapView::visit_rect_densities`].
 //! - **Lending (`with_evaluation`):** a callback API borrowing an [`EvaluationRef`] only until the closure returns, letting metrics reuse scratch buffers.
 //! - **Errors ([`MetricResult`]):** `Result<T, whereat::At<MetricError>>` — branch on `err.error().kind()`.
@@ -371,7 +371,7 @@
 //!   stream-faithful in-loop reconstruction, chain-rule `λ_E = λ_score / |df/dE|`,
 //!   and heterogeneous cross-metric veto policies.
 //!
-//! See `docs/zenpsy-map-and-codec-contract.md` in the `zenpixels` repository for
+//! See `docs/zenpsy-map-and-codec-contract.md` in the `zenpsy` repository for
 //! the full mathematical contract and a six-role JPEG XL VarDCT case study.
 //!
 //! Metric authors can validate implementations with the companion `zenpsy-testkit`
@@ -402,8 +402,8 @@ mod patch;
 pub mod resource;
 pub use enough::StopReason;
 pub use erased::{
-    DynMetric, DynNoReferenceMetric, DynPatchSession, DynPrepareReference, DynWarmReference,
-    Erased, ErasedEvaluation,
+    DynMetric, DynNoReferenceMetric, DynPatchSession, DynPrepareReference, DynStagedPatchSession,
+    DynWarmReference, Erased, ErasedEvaluation,
 };
 pub use error::{
     ErrorKind, MetricError, MetricResult, ResultMetricExt, fail, find_metric_error, is_stopped,
@@ -418,12 +418,15 @@ pub use how_far;
 pub use identity::{Backend, Implementation, MetricId};
 pub use maps::{MapGrid, MapView};
 pub use metric::{
-    EvalOpts, MapRequest, Metric, PrepareReference, PrepareRegion, PreparedReference,
-    ReferenceMemory, WarmReference, plan_prepare, plan_score, plan_score_image, prepare_reference,
-    score, score_image,
+    EvalOpts, InputFormatPreference, MapRequest, Metric, PrepareReference, PrepareRegion,
+    PreparedReference, ReferenceMemory, WarmReference, plan_prepare, plan_score, plan_score_image,
+    prepare_reference, score, score_image,
 };
 pub use no_reference::{NoReferenceMetric, PairedEvaluation, PairedNoReference, PairedReference};
-pub use patch::{PatchDecision, PatchSession, PreparePatchSession, PreparedPatchSession};
+pub use patch::{
+    PatchDecision, PatchSession, PreparePatchSession, PreparedPatchSession, StageDecision,
+    StagedPatchSession,
+};
 pub use resource::{
     FrameLayoutSpec, FrameSpec, MemoryAmount, MemoryFootprint, MemoryFormula, MetricCostProfile,
     OperationKind, OutputDelivery, PlanarLayoutSpec, ResourcePlan, ResourceQuery, ScaleGeometry,

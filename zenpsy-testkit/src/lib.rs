@@ -42,11 +42,12 @@ pub mod pulse;
 pub mod resource;
 pub use checks::{
     check_cue_model, check_identity_and_scores, check_input_admission, check_map_semantics,
-    check_maps_and_score_only, check_metric, check_no_reference,
+    check_maps_and_score_only, check_max_threads_one, check_metric, check_no_reference,
 };
 pub use prepared::{
     check_patch_session, check_prepare_region, check_prepared, check_prepared_erased,
     check_prepared_reference, check_prepared_reference_with_cold, check_regions,
+    check_staged_patch_session,
 };
 pub use resource::{
     check_erased_resource_plan, check_patch_resource_plan, check_prepared_resource_plan,
@@ -89,6 +90,7 @@ pub fn assert_conformance(r: Conformance) {
 /// `MetricProfile::new()` defaults to:
 /// - sRGB RGB8 packed, linear RGB f32 packed, and linear RGB f32 planar inputs
 /// - `8×8` minimum image size and `64×64` test fixtures
+/// - accepting `EvalOpts::with_max_threads(NonZeroUsize::MIN)` (single-threaded ceiling)
 /// - deterministic scores, any valid scalar keys, and no declared heatmap
 ///
 /// Use the `.with_*` builder methods to match your metric.
@@ -106,6 +108,7 @@ pub struct MetricProfile {
     pub(crate) sample_size: (u32, u32),
     pub(crate) region_rects: Vec<PixelRect>,
     pub(crate) invalid_region_rects: Vec<PixelRect>,
+    pub(crate) supports_patch_session: bool,
 }
 impl Default for MetricProfile {
     fn default() -> Self {
@@ -116,11 +119,12 @@ impl Default for MetricProfile {
             supports_linear_planar: true,
             expected_primary_map: None,
             expected_scalar_keys: &[],
-            supports_max_threads: None,
+            supports_max_threads: Some(true),
             is_deterministic: true,
             sample_size: (64, 64),
             region_rects: Vec::new(),
             invalid_region_rects: Vec::new(),
+            supports_patch_session: true,
         }
     }
 }
@@ -158,9 +162,10 @@ impl MetricProfile {
         self
     }
     /// Control whether `EvalOpts::with_max_threads` is tested:
-    /// - `Some(true)`: passing 1 worker thread must succeed.
+    /// - `Some(true)` (default): passing 1 worker thread must succeed (serial
+    ///   fallback instead of refusing with `UnsupportedRequest`).
     /// - `Some(false)`: passing a thread limit must fail with `UnsupportedRequest`.
-    /// - `None` (default): skip this optional check.
+    /// - `None`: skip this check.
     pub fn with_max_threads(mut self, support: Option<bool>) -> Self {
         self.supports_max_threads = support;
         self
@@ -188,6 +193,17 @@ impl MetricProfile {
     /// (in addition to out-of-bounds, overflow, and below-minimum rectangles).
     pub fn with_invalid_regions(mut self, rects: Vec<PixelRect>) -> Self {
         self.invalid_region_rects = rects;
+        self
+    }
+    /// Whether [`check_patch_session`] and [`check_staged_patch_session`]
+    /// expect [`zenpsy_api::PreparePatchSession::supports_patch_session`] to
+    /// return `true` (default: `true`).
+    ///
+    /// Set to `false` when testing a runtime profile/configuration whose
+    /// `Prepared` type implements `PreparePatchSession` statically but
+    /// intentionally disables patch sessions at runtime.
+    pub fn with_supports_patch_session(mut self, supported: bool) -> Self {
+        self.supports_patch_session = supported;
         self
     }
 }

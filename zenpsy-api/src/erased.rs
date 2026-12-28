@@ -83,6 +83,8 @@ pub type DynMetric<'a> = dyn Metric<Output = ErasedEvaluation> + 'a;
 pub type DynNoReferenceMetric<'a> = dyn NoReferenceMetric<Output = ErasedEvaluation> + 'a;
 /// Trait object for an incremental full-frame [`PatchSession`].
 pub type DynPatchSession<'a> = dyn PatchSession<Output = ErasedEvaluation> + 'a;
+/// Trait object for a staged multi-candidate [`StagedPatchSession`].
+pub type DynStagedPatchSession<'a> = dyn StagedPatchSession<Output = ErasedEvaluation> + 'a;
 
 /// Trait object for a metric that supports [`PrepareReference`].
 ///
@@ -101,8 +103,11 @@ pub trait DynPrepareReference: Metric<Output = ErasedEvaluation> {
     fn supports_regions(&self) -> bool {
         false
     }
-    /// Whether prepared references produced by this factory expose incremental
-    /// patch sessions via [`DynWarmReference::warm_patch_session_erased`].
+    /// Whether patch-session support was enabled on this erased factory
+    /// wrapper (via [`Erased::enable_patch`]). Check
+    /// [`DynWarmReference::supports_patch_sessions`] on the prepared reference
+    /// to test whether the active profile/configuration supports sessions at
+    /// runtime.
     fn supports_patch_sessions(&self) -> bool {
         false
     }
@@ -136,12 +141,17 @@ pub trait DynWarmReference: WarmReference<Output = ErasedEvaluation> {
     fn supports_regions(&self) -> bool {
         false
     }
-    /// Whether [`Self::warm_patch_session_erased`] is enabled on this reference.
+    /// Whether [`Self::warm_patch_session_erased`] is both enabled on this
+    /// wrapper and supported at runtime by the active profile/configuration.
     fn supports_patch_sessions(&self) -> bool {
         false
     }
     /// Region memory estimate, or unknown/unsupported.
     fn region_memory(&self, _width: u32, _height: u32) -> Option<ReferenceMemory> {
+        None
+    }
+    /// Required region coordinate/dimension alignment in pixels, or unknown.
+    fn region_alignment_pixels(&self) -> Option<u32> {
         None
     }
     /// Pre-allocation resource plan for preparing a region behind `dyn`.
@@ -168,6 +178,10 @@ pub trait DynWarmReference: WarmReference<Output = ErasedEvaluation> {
     }
     /// Advisory spatial influence radius around a modified patch, if known.
     fn patch_halo_pixels(&self) -> Option<u32> {
+        None
+    }
+    /// Preferred or required patch coordinate/dimension alignment in pixels, if known.
+    fn patch_alignment_pixels(&self) -> Option<u32> {
         None
     }
     /// Pre-allocation resource plan for initializing a patch session behind
@@ -200,6 +214,136 @@ pub struct Enabled;
 #[doc(hidden)]
 pub struct Caps<S = Disabled, R = Disabled, P = Disabled>(PhantomData<(S, R, P)>);
 
+struct ErasedInner<M>(M);
+
+impl<S: PatchSession> PatchSession for ErasedInner<S>
+where
+    S::Output: 'static,
+{
+    type Output = ErasedEvaluation;
+    fn is_deterministic(&self) -> bool {
+        self.0.is_deterministic()
+    }
+    fn release_scratch(&mut self) {
+        self.0.release_scratch()
+    }
+    fn plan_patch(
+        &self,
+        region: zenpixels::PixelRect,
+        query: &ResourceQuery<'_>,
+    ) -> MetricResult<ResourcePlan> {
+        self.0.plan_patch(region, query)
+    }
+    fn with_current(
+        &self,
+        consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        self.0.with_current(consumer)
+    }
+    fn reset_candidate(
+        &mut self,
+        baseline: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        self.0
+            .reset_candidate(baseline, opts)
+            .map(ErasedEvaluation::new)
+    }
+    fn probe_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        self.0
+            .probe_patch(region, patch, opts)
+            .map(ErasedEvaluation::new)
+    }
+    fn with_probe_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        self.0.with_probe_patch(region, patch, opts, consumer)
+    }
+    fn apply_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        self.0
+            .apply_patch(region, patch, opts)
+            .map(ErasedEvaluation::new)
+    }
+    fn with_apply_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        self.0.with_apply_patch(region, patch, opts, consumer)
+    }
+    fn try_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<PatchDecision>,
+    ) -> MetricResult<PatchDecision> {
+        self.0.try_patch(region, patch, opts, decide)
+    }
+    fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+        self.0
+            .as_staged()
+            .map(|_| self as &dyn StagedPatchSession<Output = Self::Output>)
+    }
+    fn as_staged_mut(&mut self) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+        if self.0.as_staged().is_some() && self.0.as_staged_mut().is_some() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
+
+impl<S: PatchSession> StagedPatchSession for ErasedInner<S>
+where
+    S::Output: 'static,
+{
+    fn has_staged(&self) -> bool {
+        self.0
+            .as_staged()
+            .is_some_and(StagedPatchSession::has_staged)
+    }
+    fn stage_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>,
+    ) -> MetricResult<StageDecision> {
+        let Some(staged) = self.0.as_staged_mut() else {
+            return fail(MetricError::new(ErrorKind::UnsupportedRequest));
+        };
+        staged.stage_patch(region, patch, opts, decide)
+    }
+    fn commit_staged(&mut self) -> MetricResult<()> {
+        let Some(staged) = self.0.as_staged_mut() else {
+            return fail(MetricError::new(ErrorKind::UnsupportedRequest));
+        };
+        staged.commit_staged()
+    }
+    fn discard_staged(&mut self) {
+        if let Some(staged) = self.0.as_staged_mut() {
+            staged.discard_staged();
+        }
+    }
+}
+
 /// Wrapper that erases a concrete metric's `Output` type to
 /// [`ErasedEvaluation`] so heterogeneous metrics can live in the same `Vec` or
 /// behind `Box<dyn ...>`.
@@ -208,7 +352,7 @@ pub struct Caps<S = Disabled, R = Disabled, P = Disabled>(PhantomData<(S, R, P)>
 /// [`Self::enable_sync`], [`Self::enable_region`], and [`Self::enable_patch`]
 /// in any order before coercing to `dyn DynPrepareReference`.
 pub struct Erased<M, C = Caps> {
-    inner: M,
+    inner: ErasedInner<M>,
     caps: PhantomData<C>,
 }
 impl<M> Erased<M> {
@@ -216,7 +360,7 @@ impl<M> Erased<M> {
     /// capabilities.
     pub const fn new(inner: M) -> Self {
         Self {
-            inner,
+            inner: ErasedInner(inner),
             caps: PhantomData,
         }
     }
@@ -304,25 +448,28 @@ where
 {
     type Output = ErasedEvaluation;
     fn id(&self) -> MetricId {
-        self.inner.id()
+        self.inner.0.id()
     }
     fn score_specs(&self) -> &[ScoreSpec] {
-        self.inner.score_specs()
+        self.inner.0.score_specs()
     }
     fn map_specs(&self) -> &[ScoreSpec] {
-        self.inner.map_specs()
+        self.inner.0.map_specs()
     }
     fn primary_map_key(&self) -> Option<&str> {
-        self.inner.primary_map_key()
+        self.inner.0.primary_map_key()
     }
     fn min_size(&self) -> Option<(u32, u32)> {
-        self.inner.min_size()
+        self.inner.0.min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        self.inner.0.preferred_input_format()
     }
     fn is_symmetric(&self) -> bool {
-        self.inner.is_symmetric()
+        self.inner.0.is_symmetric()
     }
     fn plan_resources(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
-        self.inner.plan_resources(query)
+        self.inner.0.plan_resources(query)
     }
     fn evaluate(
         &mut self,
@@ -330,7 +477,7 @@ where
         d: &FrameView<'_>,
         o: EvalOpts<'_>,
     ) -> MetricResult<Self::Output> {
-        self.inner.evaluate(r, d, o).map(ErasedEvaluation::new)
+        self.inner.0.evaluate(r, d, o).map(ErasedEvaluation::new)
     }
 }
 impl<P: WarmReference, C> WarmReference for Erased<P, C>
@@ -339,22 +486,22 @@ where
 {
     type Output = ErasedEvaluation;
     fn score_specs(&self) -> &[ScoreSpec] {
-        self.inner.score_specs()
+        self.inner.0.score_specs()
     }
     fn map_specs(&self) -> &[ScoreSpec] {
-        self.inner.map_specs()
+        self.inner.0.map_specs()
     }
     fn is_deterministic(&self) -> bool {
-        self.inner.is_deterministic()
+        self.inner.0.is_deterministic()
     }
     fn release_scratch(&mut self) {
-        self.inner.release_scratch()
+        self.inner.0.release_scratch()
     }
     fn plan_eval(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
-        self.inner.plan_eval(query)
+        self.inner.0.plan_eval(query)
     }
     fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
-        self.inner.evaluate(d, o).map(ErasedEvaluation::new)
+        self.inner.0.evaluate(d, o).map(ErasedEvaluation::new)
     }
     fn with_evaluation(
         &mut self,
@@ -362,10 +509,13 @@ where
         o: EvalOpts<'_>,
         c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
     ) -> MetricResult<()> {
-        self.inner.with_evaluation(d, o, c)
+        self.inner.0.with_evaluation(d, o, c)
     }
     fn evaluate_shared(&self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
-        self.inner.evaluate_shared(d, o).map(ErasedEvaluation::new)
+        self.inner
+            .0
+            .evaluate_shared(d, o)
+            .map(ErasedEvaluation::new)
     }
     fn with_evaluation_shared(
         &self,
@@ -373,7 +523,7 @@ where
         o: EvalOpts<'_>,
         c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
     ) -> MetricResult<()> {
-        self.inner.with_evaluation_shared(d, o, c)
+        self.inner.0.with_evaluation_shared(d, o, c)
     }
 }
 impl<S: PatchSession, C> PatchSession for Erased<S, C>
@@ -405,9 +555,7 @@ where
         baseline: &FrameView<'_>,
         opts: EvalOpts<'_>,
     ) -> MetricResult<Self::Output> {
-        self.inner
-            .reset_candidate(baseline, opts)
-            .map(ErasedEvaluation::new)
+        self.inner.reset_candidate(baseline, opts)
     }
     fn probe_patch(
         &mut self,
@@ -415,9 +563,7 @@ where
         patch: &FrameView<'_>,
         opts: EvalOpts<'_>,
     ) -> MetricResult<Self::Output> {
-        self.inner
-            .probe_patch(region, patch, opts)
-            .map(ErasedEvaluation::new)
+        self.inner.probe_patch(region, patch, opts)
     }
     fn with_probe_patch(
         &mut self,
@@ -434,9 +580,7 @@ where
         patch: &FrameView<'_>,
         opts: EvalOpts<'_>,
     ) -> MetricResult<Self::Output> {
-        self.inner
-            .apply_patch(region, patch, opts)
-            .map(ErasedEvaluation::new)
+        self.inner.apply_patch(region, patch, opts)
     }
     fn with_apply_patch(
         &mut self,
@@ -456,6 +600,35 @@ where
     ) -> MetricResult<PatchDecision> {
         self.inner.try_patch(region, patch, opts, decide)
     }
+    fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+        self.inner.as_staged()
+    }
+    fn as_staged_mut(&mut self) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+        self.inner.as_staged_mut()
+    }
+}
+impl<S: StagedPatchSession, C> StagedPatchSession for Erased<S, C>
+where
+    S::Output: 'static,
+{
+    fn has_staged(&self) -> bool {
+        self.inner.0.has_staged()
+    }
+    fn stage_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>,
+    ) -> MetricResult<StageDecision> {
+        self.inner.0.stage_patch(region, patch, opts, decide)
+    }
+    fn commit_staged(&mut self) -> MetricResult<()> {
+        self.inner.0.commit_staged()
+    }
+    fn discard_staged(&mut self) {
+        self.inner.0.discard_staged()
+    }
 }
 impl<M: PrepareReference, C: 'static> PrepareReference for Erased<M, C>
 where
@@ -463,14 +636,14 @@ where
 {
     type Prepared = Erased<M::Prepared, C>;
     fn reference_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
-        self.inner.reference_memory(w, h)
+        self.inner.0.reference_memory(w, h)
     }
     fn plan_prepare(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
-        self.inner.plan_prepare(query)
+        self.inner.0.plan_prepare(query)
     }
     fn warm_reference(&self, r: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Prepared> {
-        self.inner.warm_reference(r, o).map(|inner| Erased {
-            inner,
+        self.inner.0.warm_reference(r, o).map(|inner| Erased {
+            inner: ErasedInner(inner),
             caps: PhantomData,
         })
     }
@@ -484,21 +657,24 @@ where
     where
         Self: 'a;
     fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
-        self.inner.region_memory(w, h)
+        self.inner.0.region_memory(w, h)
+    }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        self.inner.0.region_alignment_pixels()
     }
     fn plan_region(
         &self,
         region: zenpixels::PixelRect,
         query: &ResourceQuery<'_>,
     ) -> MetricResult<ResourcePlan> {
-        self.inner.plan_region(region, query)
+        self.inner.0.plan_region(region, query)
     }
     fn warm_region<'a>(
         &'a self,
         r: zenpixels::PixelRect,
         o: EvalOpts<'_>,
     ) -> MetricResult<Self::Region<'a>> {
-        self.inner.warm_region(r, o).map(Erased::new)
+        self.inner.0.warm_region(r, o).map(Erased::new)
     }
 }
 impl<P: PreparePatchSession, C> PreparePatchSession for Erased<P, C>
@@ -509,14 +685,20 @@ where
         = Erased<P::Session<'a>>
     where
         Self: 'a;
+    fn supports_patch_session(&self) -> bool {
+        self.inner.0.supports_patch_session()
+    }
     fn patch_session_memory(&self) -> Option<ReferenceMemory> {
-        self.inner.patch_session_memory()
+        self.inner.0.patch_session_memory()
     }
     fn patch_halo_pixels(&self) -> Option<u32> {
-        self.inner.patch_halo_pixels()
+        self.inner.0.patch_halo_pixels()
+    }
+    fn patch_alignment_pixels(&self) -> Option<u32> {
+        self.inner.0.patch_alignment_pixels()
     }
     fn plan_patch_session(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
-        self.inner.plan_patch_session(query)
+        self.inner.0.plan_patch_session(query)
     }
     fn warm_patch_session<'a>(
         &'a self,
@@ -524,6 +706,7 @@ where
         opts: EvalOpts<'_>,
     ) -> MetricResult<Self::Session<'a>> {
         self.inner
+            .0
             .warm_patch_session(baseline, opts)
             .map(Erased::new)
     }
@@ -536,6 +719,9 @@ where
 trait Regions<P: WarmReference> {
     const SUPPORTED: bool = false;
     fn memory(_p: &P, _w: u32, _h: u32) -> Option<ReferenceMemory> {
+        None
+    }
+    fn alignment(_p: &P) -> Option<u32> {
         None
     }
     fn plan(
@@ -562,6 +748,9 @@ where
     fn memory(p: &P, w: u32, h: u32) -> Option<ReferenceMemory> {
         p.region_memory(w, h)
     }
+    fn alignment(p: &P) -> Option<u32> {
+        p.region_alignment_pixels()
+    }
     fn plan(
         p: &P,
         r: zenpixels::PixelRect,
@@ -587,10 +776,16 @@ where
 )]
 trait PatchSessions<P: WarmReference> {
     const SUPPORTED: bool = false;
+    fn supported(_p: &P) -> bool {
+        false
+    }
     fn memory(_p: &P) -> Option<ReferenceMemory> {
         None
     }
     fn halo(_p: &P) -> Option<u32> {
+        None
+    }
+    fn alignment(_p: &P) -> Option<u32> {
         None
     }
     fn plan(_p: &P, _q: &ResourceQuery<'_>) -> Option<MetricResult<ResourcePlan>> {
@@ -610,11 +805,17 @@ where
     P::Output: 'static,
 {
     const SUPPORTED: bool = true;
+    fn supported(p: &P) -> bool {
+        p.supports_patch_session()
+    }
     fn memory(p: &P) -> Option<ReferenceMemory> {
         p.patch_session_memory()
     }
     fn halo(p: &P) -> Option<u32> {
         p.patch_halo_pixels()
+    }
+    fn alignment(p: &P) -> Option<u32> {
+        p.patch_alignment_pixels()
     }
     fn plan(p: &P, q: &ResourceQuery<'_>) -> Option<MetricResult<ResourcePlan>> {
         Some(p.plan_patch_session(q))
@@ -640,43 +841,49 @@ where
         R::SUPPORTED
     }
     fn supports_patch_sessions(&self) -> bool {
-        K::SUPPORTED
+        K::supported(&self.inner.0)
     }
     fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
-        R::memory(&self.inner, w, h)
+        R::memory(&self.inner.0, w, h)
+    }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        R::alignment(&self.inner.0)
     }
     fn plan_region_erased(
         &self,
         r: zenpixels::PixelRect,
         q: &ResourceQuery<'_>,
     ) -> Option<MetricResult<ResourcePlan>> {
-        R::plan(&self.inner, r, q)
+        R::plan(&self.inner.0, r, q)
     }
     fn warm_region_erased<'a>(
         &'a self,
         r: zenpixels::PixelRect,
         o: EvalOpts<'_>,
     ) -> Option<MetricResult<Box<dyn DynWarmReference + 'a>>> {
-        R::region(&self.inner, r, o)
+        R::region(&self.inner.0, r, o)
     }
     fn patch_session_memory(&self) -> Option<ReferenceMemory> {
-        K::memory(&self.inner)
+        K::memory(&self.inner.0)
     }
     fn patch_halo_pixels(&self) -> Option<u32> {
-        K::halo(&self.inner)
+        K::halo(&self.inner.0)
+    }
+    fn patch_alignment_pixels(&self) -> Option<u32> {
+        K::alignment(&self.inner.0)
     }
     fn plan_patch_session_erased(
         &self,
         q: &ResourceQuery<'_>,
     ) -> Option<MetricResult<ResourcePlan>> {
-        K::plan(&self.inner, q)
+        K::plan(&self.inner.0, q)
     }
     fn warm_patch_session_erased<'a>(
         &'a self,
         baseline: &FrameView<'_>,
         o: EvalOpts<'_>,
     ) -> Option<MetricResult<Box<DynPatchSession<'a>>>> {
-        K::session(&self.inner, baseline, o)
+        K::session(&self.inner.0, baseline, o)
     }
 }
 
@@ -712,7 +919,7 @@ where
     ) -> Option<MetricResult<Box<dyn DynWarmReference + Send + Sync>>> {
         Some(prepare_reference(m, r, o).map(|inner| {
             Box::new(Erased::<_, Caps<Enabled, R, K>> {
-                inner,
+                inner: ErasedInner(inner),
                 caps: PhantomData,
             }) as Box<dyn DynWarmReference + Send + Sync>
         }))
@@ -738,19 +945,19 @@ where
         K::SUPPORTED
     }
     fn reference_memory_erased(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
-        self.inner.reference_memory(w, h)
+        self.inner.0.reference_memory(w, h)
     }
     fn plan_prepare_erased(&self, q: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
-        plan_prepare(&self.inner, q)
+        plan_prepare(&self.inner.0, q)
     }
     fn warm_reference_erased(
         &self,
         r: &FrameView<'_>,
         o: EvalOpts<'_>,
     ) -> MetricResult<Box<dyn DynWarmReference>> {
-        prepare_reference(&self.inner, r, o).map(|inner| {
+        prepare_reference(&self.inner.0, r, o).map(|inner| {
             Box::new(Erased::<_, Caps<Disabled, R, K>> {
-                inner,
+                inner: ErasedInner(inner),
                 caps: PhantomData,
             }) as Box<dyn DynWarmReference>
         })
@@ -760,7 +967,7 @@ where
         r: &FrameView<'_>,
         o: EvalOpts<'_>,
     ) -> Option<MetricResult<Box<dyn DynWarmReference + Send + Sync>>> {
-        S::prepare(&self.inner, r, o)
+        S::prepare(&self.inner.0, r, o)
     }
 }
 
@@ -770,25 +977,28 @@ where
 {
     type Output = ErasedEvaluation;
     fn id(&self) -> MetricId {
-        self.inner.id()
+        self.inner.0.id()
     }
     fn score_specs(&self) -> &[ScoreSpec] {
-        self.inner.score_specs()
+        self.inner.0.score_specs()
     }
     fn map_specs(&self) -> &[ScoreSpec] {
-        self.inner.map_specs()
+        self.inner.0.map_specs()
     }
     fn primary_map_key(&self) -> Option<&str> {
-        self.inner.primary_map_key()
+        self.inner.0.primary_map_key()
     }
     fn min_size(&self) -> Option<(u32, u32)> {
-        self.inner.min_size()
+        self.inner.0.min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        self.inner.0.preferred_input_format()
     }
     fn plan_image_resources(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
-        self.inner.plan_image_resources(query)
+        self.inner.0.plan_image_resources(query)
     }
     fn evaluate_image(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
-        self.inner.evaluate_image(d, o).map(ErasedEvaluation::new)
+        self.inner.0.evaluate_image(d, o).map(ErasedEvaluation::new)
     }
 }
 
@@ -809,6 +1019,9 @@ impl<M: Metric + ?Sized> Metric for Box<M> {
     }
     fn min_size(&self) -> Option<(u32, u32)> {
         (**self).min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        (**self).preferred_input_format()
     }
     fn is_symmetric(&self) -> bool {
         (**self).is_symmetric()
@@ -852,6 +1065,17 @@ impl<P: WarmReference + ?Sized> WarmReference for Box<P> {
         c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
     ) -> MetricResult<()> {
         (**self).with_evaluation(d, o, c)
+    }
+    fn evaluate_shared(&self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_shared(d, o)
+    }
+    fn with_evaluation_shared(
+        &self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation_shared(d, o, c)
     }
 }
 impl<S: PatchSession + ?Sized> PatchSession for Box<S> {
@@ -925,6 +1149,32 @@ impl<S: PatchSession + ?Sized> PatchSession for Box<S> {
     ) -> MetricResult<PatchDecision> {
         (**self).try_patch(region, patch, opts, decide)
     }
+    fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+        (**self).as_staged()
+    }
+    fn as_staged_mut(&mut self) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+        (**self).as_staged_mut()
+    }
+}
+impl<S: StagedPatchSession + ?Sized> StagedPatchSession for Box<S> {
+    fn has_staged(&self) -> bool {
+        (**self).has_staged()
+    }
+    fn stage_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>,
+    ) -> MetricResult<StageDecision> {
+        (**self).stage_patch(region, patch, opts, decide)
+    }
+    fn commit_staged(&mut self) -> MetricResult<()> {
+        (**self).commit_staged()
+    }
+    fn discard_staged(&mut self) {
+        (**self).discard_staged()
+    }
 }
 impl<M: PrepareReference + ?Sized> PrepareReference for Box<M> {
     type Prepared = M::Prepared;
@@ -946,6 +1196,9 @@ impl<P: PrepareRegion + ?Sized> PrepareRegion for Box<P> {
     fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
         (**self).region_memory(w, h)
     }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        (**self).region_alignment_pixels()
+    }
     fn plan_region(
         &self,
         region: zenpixels::PixelRect,
@@ -966,11 +1219,17 @@ impl<P: PreparePatchSession + ?Sized> PreparePatchSession for Box<P> {
         = P::Session<'a>
     where
         Self: 'a;
+    fn supports_patch_session(&self) -> bool {
+        (**self).supports_patch_session()
+    }
     fn patch_session_memory(&self) -> Option<ReferenceMemory> {
         (**self).patch_session_memory()
     }
     fn patch_halo_pixels(&self) -> Option<u32> {
         (**self).patch_halo_pixels()
+    }
+    fn patch_alignment_pixels(&self) -> Option<u32> {
+        (**self).patch_alignment_pixels()
     }
     fn plan_patch_session(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
         (**self).plan_patch_session(query)
@@ -999,6 +1258,9 @@ impl<M: NoReferenceMetric + ?Sized> NoReferenceMetric for Box<M> {
     }
     fn min_size(&self) -> Option<(u32, u32)> {
         (**self).min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        (**self).preferred_input_format()
     }
     fn plan_image_resources(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
         (**self).plan_image_resources(query)

@@ -40,6 +40,12 @@ pub trait NoReferenceMetric {
     fn min_size(&self) -> Option<(u32, u32)> {
         None
     }
+    /// Advisory input layout/transfer preference for minimum conversion
+    /// overhead on opaque SDR BT.709 inputs (`<= 8` bits per channel).
+    /// Defaults to [`crate::InputFormatPreference::Unspecified`].
+    fn preferred_input_format(&self) -> crate::InputFormatPreference {
+        crate::InputFormatPreference::Unspecified
+    }
     /// Pre-allocation resource plan for single-image [`Self::evaluate_image`].
     fn plan_image_resources(&self, _query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
         Ok(ResourcePlan::unknown(OperationKind::Evaluate))
@@ -130,6 +136,9 @@ impl<M: NoReferenceMetric> Metric for PairedNoReference<M> {
     }
     fn min_size(&self) -> Option<(u32, u32)> {
         self.0.min_size()
+    }
+    fn preferred_input_format(&self) -> crate::InputFormatPreference {
+        self.0.preferred_input_format()
     }
     fn plan_resources(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
         // Reference is scored score-only, then candidate with caller's requested maps.
