@@ -520,3 +520,287 @@ fn hdr_pq_native_widening_and_explicit_diffuse_white_anchor() {
         .unwrap();
     assert!(*saw_hdr.lock().unwrap());
 }
+
+struct InspectNativePqDetailed {
+    accept_f32_only: bool,
+    ref_ptrs: Arc<Mutex<Vec<usize>>>,
+    cand_ptrs: Arc<Mutex<Vec<usize>>>,
+    first_rgb_f32: Arc<Mutex<Option<[f32; 3]>>>,
+    saw_ref_hdr: Arc<Mutex<bool>>,
+}
+impl Metric for InspectNativePqDetailed {
+    type Output = Value;
+    fn id(&self) -> MetricId {
+        MetricId::new(
+            "inspect_pq_detailed",
+            Implementation::new("inspect_pq_detailed", "1", 1),
+        )
+    }
+    fn plan_resources(&self, q: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        let FrameLayoutSpec::Packed(fmt) = q.reference().layout() else {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        };
+        let layout_ok = if self.accept_f32_only {
+            fmt.layout() == zenpixels::SampleLayout::RGBF32
+        } else {
+            fmt.layout() == zenpixels::SampleLayout::RGB16
+        };
+        if !layout_ok
+            || fmt.color().transfer() != Some(zenpixels::Transfer::Pq)
+            || fmt.color().alpha() != zenpixels::AlphaMode::None
+        {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        }
+        Ok(ResourcePlan::modeled(OperationKind::Evaluate).with_eval_scratch(mem(20)))
+    }
+    fn evaluate(
+        &mut self,
+        r: &FrameView<'_>,
+        c: &FrameView<'_>,
+        _o: EvalOpts<'_>,
+    ) -> MetricResult<Value> {
+        let (FrameView::Packed(rp), FrameView::Packed(cp)) = (r, c) else {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        };
+        assert_eq!(
+            rp.format().color().transfer(),
+            Some(zenpixels::Transfer::Pq)
+        );
+        assert_eq!(
+            cp.format().color().transfer(),
+            Some(zenpixels::Transfer::Pq)
+        );
+        assert_eq!(rp.format().color().alpha(), zenpixels::AlphaMode::None);
+        assert_eq!(cp.format().color().alpha(), zenpixels::AlphaMode::None);
+        self.ref_ptrs
+            .lock()
+            .unwrap()
+            .push(rp.row(0).as_ptr() as usize);
+        self.cand_ptrs
+            .lock()
+            .unwrap()
+            .push(cp.row(0).as_ptr() as usize);
+        if rp.format().layout() == zenpixels::SampleLayout::RGBF32 {
+            let row = rp.row(0);
+            let rgb = [
+                f32::from_ne_bytes(row[0..4].try_into().unwrap()),
+                f32::from_ne_bytes(row[4..8].try_into().unwrap()),
+                f32::from_ne_bytes(row[8..12].try_into().unwrap()),
+            ];
+            *self.first_rgb_f32.lock().unwrap() = Some(rgb);
+        }
+        if !r.hdr().is_empty() {
+            *self.saw_ref_hdr.lock().unwrap() = true;
+        }
+        Ok(Value)
+    }
+}
+
+#[test]
+fn hdr_opaque_alpha_widens_losslessly_without_diffuse_white() {
+    let rgba_opaque_pq = PixelFormat::new(
+        zenpixels::SampleLayout::RGBA16,
+        zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::DisplayP3,
+            zenpixels::Transfer::Pq,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Opaque,
+            None,
+        ),
+    )
+    .unwrap();
+    let hdr = zenpixels::HdrMetadata::new(Some(zenpixels::ContentLightLevel::new(1000, 400)), None);
+    let pixels: Vec<u8> = [49_152u16, 32_768u16, 16_384u16, 65_535u16]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .cycle()
+        .take(8 * 8 * 8)
+        .collect();
+    let f = PixelBuf::from_bytes(pixels, 8, 8, rgba_opaque_pq)
+        .unwrap()
+        .with_hdr(hdr.clone());
+
+    let first_rgb = Arc::new(Mutex::new(None));
+    let saw_ref_hdr = Arc::new(Mutex::new(false));
+    let mut r = runner(100_000, 1).with_metric(
+        Backend::Cold(Box::new(Erased::new(InspectNativePqDetailed {
+            accept_f32_only: true,
+            ref_ptrs: Arc::new(Mutex::new(Vec::new())),
+            cand_ptrs: Arc::new(Mutex::new(Vec::new())),
+            first_rgb_f32: first_rgb.clone(),
+            saw_ref_hdr: saw_ref_hdr.clone(),
+        }))),
+        vec![],
+    );
+
+    let dry = r.plan(&FrameSpec::from_frame(&f.view()), 1).unwrap();
+    assert!(matches!(
+        dry.frame_specs()[0].layout(),
+        FrameLayoutSpec::Packed(fmt)
+            if fmt.layout() == zenpixels::SampleLayout::RGBF32
+                && fmt.color().transfer() == Some(zenpixels::Transfer::Pq)
+                && fmt.color().alpha() == zenpixels::AlphaMode::None
+    ));
+
+    // Runtime execution must agree with plan() without requiring hdr_diffuse_white.
+    r.run(&f.view(), 1, |_| Ok(f.view()), &NoPulse, &|_, _, _| Ok(()))
+        .unwrap();
+    let got = first_rgb.lock().unwrap().expect("must deliver RGBF32 PQ");
+    assert!((got[0] - 49_152.0 / 65_535.0).abs() < 1e-6);
+    assert!((got[1] - 32_768.0 / 65_535.0).abs() < 1e-6);
+    assert!((got[2] - 16_384.0 / 65_535.0).abs() < 1e-6);
+    assert!(*saw_ref_hdr.lock().unwrap());
+
+    // Straight (non-opaque) alpha must NEVER be silently discarded on HDR widening.
+    let rgba_straight_pq = PixelFormat::new(
+        zenpixels::SampleLayout::RGBA16,
+        zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::DisplayP3,
+            zenpixels::Transfer::Pq,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Straight,
+            None,
+        ),
+    )
+    .unwrap();
+    let straight_pixels: Vec<u8> = [49_152u16, 32_768u16, 16_384u16, 32_768u16]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .cycle()
+        .take(8 * 8 * 8)
+        .collect();
+    let f_straight = PixelBuf::from_bytes(straight_pixels, 8, 8, rgba_straight_pq)
+        .unwrap()
+        .with_hdr(hdr);
+    assert_eq!(
+        r.run(
+            &f_straight.view(),
+            1,
+            |_| Ok(f_straight.view()),
+            &NoPulse,
+            &|_, _, _| Ok(()),
+        )
+        .unwrap_err()
+        .error()
+        .kind(),
+        ErrorKind::UnsupportedInput
+    );
+}
+
+#[test]
+fn hdr_native_zero_copy_allows_asymmetric_clli_metadata() {
+    let pq_fmt = PixelFormat::new(
+        zenpixels::SampleLayout::RGB16,
+        zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::DisplayP3,
+            zenpixels::Transfer::Pq,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::None,
+            None,
+        ),
+    )
+    .unwrap();
+    let hdr = zenpixels::HdrMetadata::new(Some(zenpixels::ContentLightLevel::new(1000, 400)), None);
+    let pixels: Vec<u8> = [32_000u16; 3]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .cycle()
+        .take(8 * 8 * 6)
+        .collect();
+    let with_clli = PixelBuf::from_bytes(pixels.clone(), 8, 8, pq_fmt.clone())
+        .unwrap()
+        .with_hdr(hdr.clone());
+    let without_clli = PixelBuf::from_bytes(pixels, 8, 8, pq_fmt).unwrap();
+
+    // Both directions (ref has cLLI / cand lacks cLLI, and vice-versa) pass zero-copy.
+    for (r_img, c_img) in [(&with_clli, &without_clli), (&without_clli, &with_clli)] {
+        let ref_ptrs = Arc::new(Mutex::new(Vec::new()));
+        let cand_ptrs = Arc::new(Mutex::new(Vec::new()));
+        let mut r = runner(100_000, 1).with_metric(
+            Backend::Cold(Box::new(Erased::new(InspectNativePqDetailed {
+                accept_f32_only: false,
+                ref_ptrs: ref_ptrs.clone(),
+                cand_ptrs: cand_ptrs.clone(),
+                first_rgb_f32: Arc::new(Mutex::new(None)),
+                saw_ref_hdr: Arc::new(Mutex::new(false)),
+            }))),
+            vec![],
+        );
+        r.run(
+            &r_img.view(),
+            1,
+            |_| Ok(c_img.view()),
+            &NoPulse,
+            &|_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            ref_ptrs.lock().unwrap().as_slice(),
+            &[r_img.row(0).as_ptr() as usize]
+        );
+        assert_eq!(
+            cand_ptrs.lock().unwrap().as_slice(),
+            &[c_img.row(0).as_ptr() as usize]
+        );
+    }
+
+    // SDR frames carrying stray HDR metadata must still fail closed.
+    let sdr_ref =
+        PixelBuf::from_bytes([188, 0, 0].repeat(16 * 16), 16, 16, PixelFormat::RGB8_SRGB).unwrap();
+    let sdr_stray_hdr =
+        PixelBuf::from_bytes([188, 0, 0].repeat(16 * 16), 16, 16, PixelFormat::RGB8_SRGB)
+            .unwrap()
+            .with_hdr(hdr.clone());
+    let s = Arc::new(Counts::default());
+    let mut byte_only = Probe::new(&s);
+    byte_only.bytes_only = true;
+    let mut r_sdr = runner(100_000, 1).with_metric(byte_only.warm(), vec![]);
+    assert_eq!(
+        r_sdr
+            .run(
+                &sdr_ref.view(),
+                1,
+                |_| Ok(sdr_stray_hdr.view()),
+                &NoPulse,
+                &|_, _, _| Ok(()),
+            )
+            .unwrap_err()
+            .error()
+            .kind(),
+        ErrorKind::UnsupportedInput
+    );
+
+    // Unanchored linear frames carrying stray HDR metadata must also fail closed without anchor.
+    let lin_bytes: Vec<u8> = [0.5f32; 3]
+        .into_iter()
+        .flat_map(f32::to_ne_bytes)
+        .cycle()
+        .take(8 * 8 * 12)
+        .collect();
+    let lin_ref =
+        PixelBuf::from_bytes(lin_bytes.clone(), 8, 8, PixelFormat::RGBF32_LINEAR).unwrap();
+    let lin_stray_hdr = PixelBuf::from_bytes(lin_bytes, 8, 8, PixelFormat::RGBF32_LINEAR)
+        .unwrap()
+        .with_hdr(hdr);
+    let mut r_lin = runner(100_000, 1).with_metric(
+        Backend::Cold(Box::new(Erased::new(InspectLinear {
+            saw_extended_p3: Arc::new(Mutex::new(false)),
+            saw_hdr_above_one: Arc::new(Mutex::new(false)),
+        }))),
+        vec![],
+    );
+    assert_eq!(
+        r_lin
+            .run(
+                &lin_ref.view(),
+                1,
+                |_| Ok(lin_stray_hdr.view()),
+                &NoPulse,
+                &|_, _, _| Ok(()),
+            )
+            .unwrap_err()
+            .error()
+            .kind(),
+        ErrorKind::UnsupportedInput
+    );
+}

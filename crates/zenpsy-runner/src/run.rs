@@ -1,7 +1,7 @@
 use crate::{
     Backend, Plan, Runner,
     api::*,
-    plan::{exhausted, is_hdr_spec, resource},
+    plan::{exhausted, is_hdr_color, is_hdr_spec, matches_target, resource},
 };
 use how_far::{Pulse, StopOnly};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -34,7 +34,7 @@ fn convert(
         return fail(MetricError::new(ErrorKind::DimensionMismatch));
     }
     let spec = FrameSpec::from_frame(src);
-    if spec.layout() == target.layout() && spec.has_hdr() == target.has_hdr() {
+    if matches_target(&spec, target) {
         return Ok(None);
     }
     let (FrameView::Packed(v), FrameLayoutSpec::Packed(fmt)) = (src, target.layout()) else {
@@ -44,9 +44,23 @@ fn convert(
         return fail(MetricError::new(ErrorKind::UnsupportedInput));
     }
     let src_hdr = is_hdr_spec(&spec);
+    let hdr_compatible = spec.has_hdr() == target.has_hdr() || is_hdr_color(target);
     let same_color = v.format().color() == fmt.color();
-    let policy = if same_color && fmt.layout().sample().is_float() {
-        ConvertPolicy::lossless()
+    let same_color_drop_opaque = v.format().color().alpha() == zenpixels::AlphaMode::Opaque
+        && v.format()
+            .color()
+            .clone()
+            .with_alpha(zenpixels::AlphaMode::None)
+            == *fmt.color();
+    let policy = if hdr_compatible
+        && (same_color || same_color_drop_opaque)
+        && fmt.layout().sample().is_float()
+    {
+        if same_color_drop_opaque {
+            ConvertPolicy::lossless().with_alpha(AlphaPolicy::DiscardIfOpaque)
+        } else {
+            ConvertPolicy::lossless()
+        }
     } else if fmt.layout().sample().is_float() {
         let mut pol =
             ConvertPolicy::working_linear().with_alpha(AlphaPolicy::CompositeOnto(Color::BLACK));
@@ -74,7 +88,7 @@ fn convert(
             };
             MetricError::from_located(kind, e)
         })?;
-    if target.has_hdr() && !src.hdr().is_empty() {
+    if (target.has_hdr() || is_hdr_color(target)) && !src.hdr().is_empty() {
         buf = buf.with_hdr(src.hdr());
     }
     Ok(Some(buf))
@@ -100,7 +114,7 @@ impl<'a> Fanout<'a> {
         }
         for want_float in [true, false] {
             for target in targets {
-                if spec.layout() == target.layout() && spec.has_hdr() == target.has_hdr() {
+                if matches_target(&spec, target) {
                     continue;
                 }
                 let FrameLayoutSpec::Packed(fmt) = target.layout() else {
