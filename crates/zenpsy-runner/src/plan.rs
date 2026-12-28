@@ -3,10 +3,7 @@ use std::num::NonZeroUsize as Nz;
 use whereat::prelude::*;
 use zenpixels::{AlphaMode, DiffuseWhite, PixelFormat, SampleLayout, formats};
 
-pub(crate) fn is_hdr_spec(spec: &FrameSpec) -> bool {
-    if spec.has_hdr() {
-        return true;
-    }
+pub(crate) fn is_hdr_color(spec: &FrameSpec) -> bool {
     match spec.layout() {
         FrameLayoutSpec::Packed(fmt) => {
             fmt.color().is_hdr() || fmt.color().diffuse_white().is_some()
@@ -16,6 +13,23 @@ pub(crate) fn is_hdr_spec(spec: &FrameSpec) -> bool {
             .is_some_and(|c| c.is_hdr() || c.diffuse_white().is_some()),
         _ => false,
     }
+}
+
+pub(crate) fn is_hdr_spec(spec: &FrameSpec) -> bool {
+    spec.has_hdr() || is_hdr_color(spec)
+}
+
+/// True when `src` already satisfies `target` with zero pixel conversion.
+///
+/// For HDR color spaces (PQ, HLG, or diffuse-white-anchored linear), auxiliary
+/// `cLLI`/`mDCV` metadata presence (`has_hdr`) may differ between reference
+/// and candidate without changing the pixel layout or transfer. For SDR
+/// targets, `has_hdr` must still match so SDR frames carrying stray HDR
+/// metadata never slip through silently.
+pub(crate) fn matches_target(src: &FrameSpec, target: &FrameSpec) -> bool {
+    src.layout() == target.layout()
+        && src.orientation() == target.orientation()
+        && (src.has_hdr() == target.has_hdr() || is_hdr_color(target))
 }
 
 fn fallback_specs(input: &FrameSpec, hdr_diffuse_white: Option<DiffuseWhite>) -> Vec<FrameSpec> {
@@ -393,7 +407,7 @@ impl<'a> Runner<'a> {
     pub(crate) fn reservation(&self, p: &Plan, input: &FrameSpec) -> MetricResult<(u64, u64)> {
         let mut bpp = 0u64;
         for (i, spec) in p.specs.iter().enumerate() {
-            if (spec.layout() != input.layout() || spec.has_hdr() != input.has_hdr())
+            if !matches_target(input, spec)
                 && !p.specs[..i].contains(spec)
                 && let FrameLayoutSpec::Packed(f) = spec.layout()
             {

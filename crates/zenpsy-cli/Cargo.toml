@@ -41,3 +41,4 @@ csv = "1"
 [dev-dependencies]
 tempfile.workspace = true
 imij = { workspace = true, features = ["encode"] }
+zenpsy-api = { workspace = true, features = ["convert"] }

@@ -118,6 +118,20 @@ fn local_hdr_metadata(sc: &SourceColor) -> Option<HdrMetadata> {
     }
 }
 
+fn apply_imij_metadata(mut fmt: PixelFormat, meta: &imij::Metadata) -> Result<(PixelFormat, bool)> {
+    if let Some(dw) = meta.diffuse_white() {
+        let white = zenpixels::DiffuseWhite::new(dw.nits()).ok_or("invalid IMI diffuse white")?;
+        let cs = fmt
+            .color()
+            .clone()
+            .try_with_diffuse_white(white)
+            .ok_or("IMI diffuse white incompatible with color space")?;
+        fmt = PixelFormat::new(fmt.layout(), cs)?;
+    }
+    let has_hdr = meta.content_light_level().is_some() || meta.mastering_display().is_some();
+    Ok((fmt, has_hdr))
+}
+
 pub struct Set {
     source: Source,
     reader: Mutex<Reader<Source>>,
@@ -233,16 +247,31 @@ impl Inputs {
             let e = archive::find(&mut set.reader(), selector).at_crate(crate::at_crate_info())?;
             let s = e.summary();
             let mut dims = (s.width, s.height);
-            let fmt = if dims.0 != 0 && dims.1 != 0 {
-                if let Some(f) = archive::format_from_summary(&s) {
-                    f
-                } else {
-                    let mut reader = set.reader();
-                    let image = imij::region::RegionReader::open(reader.entry_source(&e)?)?;
-                    let info = image.info();
-                    dims = (info.width(), info.height());
-                    archive::format(info)?
-                }
+            let len = e.len();
+            let summary_fmt = (dims.0 != 0 && dims.1 != 0)
+                .then(|| archive::format_from_summary(&s))
+                .flatten();
+            // Plain non-linear SDR entries can be planned directly from the index
+            // summary without fetching image bytes. HDR (PQ/HLG) and linear
+            // entries may carry `cLLI`/`mDCV`/`dWHI` chunks that alter planning,
+            // so probe them when they fit within `--max-ram`.
+            let needs_probe = match &summary_fmt {
+                Some(f) => f.color().is_hdr() || f.color().transfer() == Some(Transfer::Linear),
+                None => true,
+            };
+            let fmt = if !needs_probe {
+                summary_fmt.unwrap()
+            } else if len <= self.ram
+                && let Ok(limit) = usize::try_from(len)
+            {
+                let bytes = set.reader().read_entry_bounded(&e, limit)?;
+                let (info, meta) = imij::probe(&bytes)?;
+                dims = (info.width(), info.height());
+                let (probed_fmt, probed_hdr) = apply_imij_metadata(archive::format(&info)?, &meta)?;
+                has_hdr = probed_hdr;
+                probed_fmt
+            } else if let Some(f) = summary_fmt {
+                f
             } else {
                 let mut reader = set.reader();
                 let image = imij::region::RegionReader::open(reader.entry_source(&e)?)?;
@@ -250,7 +279,6 @@ impl Inputs {
                 dims = (info.width(), info.height());
                 archive::format(info)?
             };
-            let len = e.len();
             entry = Some((set, e));
             (dims.0, dims.1, fmt, len)
         } else {
@@ -261,9 +289,9 @@ impl Inputs {
             let bytes = read(name, len)?;
             if matches!(ext(name).as_str(), "imij" | "imi") {
                 let (i, meta) = imij::probe(&bytes)?;
-                has_hdr =
-                    meta.content_light_level().is_some() || meta.mastering_display().is_some();
-                (i.width(), i.height(), archive::format(&i)?, len)
+                let (fmt, probed_hdr) = apply_imij_metadata(archive::format(&i)?, &meta)?;
+                has_hdr = probed_hdr;
+                (i.width(), i.height(), fmt, len)
             } else {
                 let config = decoder(name)?;
                 let i = config.dyn_job().probe(&bytes)?;
