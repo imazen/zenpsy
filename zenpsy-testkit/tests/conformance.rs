@@ -736,28 +736,66 @@ fn invalid_profile_and_dropped_diagnostic_evidence_are_refused() {
 
 struct PatchMock {
     ignore_patches: bool,
+    supports_patch: bool,
+    max_only: bool,
+    stale_on_apply: bool,
+}
+impl Default for PatchMock {
+    fn default() -> Self {
+        Self {
+            ignore_patches: false,
+            supports_patch: true,
+            max_only: false,
+            stale_on_apply: false,
+        }
+    }
 }
 struct PatchCache {
     pixels: Vec<[f64; 3]>,
     w: usize,
     h: usize,
     ignore_patches: bool,
+    supports_patch: bool,
+    max_only: bool,
+    stale_on_apply: bool,
 }
 struct MockPatchSession<'a> {
     reference: &'a [[f64; 3]],
     w: usize,
     h: usize,
     live: Vec<[f64; 3]>,
+    staged: Option<Vec<[f64; 3]>>,
     ignore_patches: bool,
+    max_only: bool,
+    stale_on_apply: bool,
 }
 impl MockPatchSession<'_> {
     fn score_buf(&self, buf: &[[f64; 3]]) -> MetricResult<Output> {
+        if self.max_only {
+            let mut peak = 0.0f64;
+            for (r, d) in self.reference.iter().zip(buf.iter()) {
+                for c in 0..3 {
+                    peak = peak.max((r[c] - d[c]).abs());
+                }
+            }
+            return Ok(Output {
+                spec: ScoreSpec::new("mse", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_spatial_pooling(SpatialPooling::Max),
+                value: peak,
+                map: None,
+                grid: MapGrid::new(self.w as u32, self.h as u32)?,
+            });
+        }
         let mut total = 0.0;
         for (r, d) in self.reference.iter().zip(buf.iter()) {
             total += (0..3).map(|c| (r[c] - d[c]).powi(2)).sum::<f64>() / 3.0;
         }
         Ok(Output {
-            spec: ScoreSpec::new("mse", Direction::Lower).with_perfect(0.0),
+            spec: ScoreSpec::new("mse", Direction::Lower)
+                .with_perfect(0.0)
+                .with_scale(ScoreScale::LinearEnergy)
+                .with_spatial_pooling(SpatialPooling::Mean),
             value: total / (self.w * self.h) as f64,
             map: None,
             grid: MapGrid::new(self.w as u32, self.h as u32)?,
@@ -810,6 +848,9 @@ impl PrepareReference for PatchMock {
             w: r.size().0 as usize,
             h: r.size().1 as usize,
             ignore_patches: self.ignore_patches,
+            supports_patch: self.supports_patch,
+            max_only: self.max_only,
+            stale_on_apply: self.stale_on_apply,
         })
     }
 }
@@ -819,7 +860,26 @@ impl WarmReference for PatchCache {
         true
     }
     fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Output> {
-        evaluate(&self.pixels, (self.w, self.h, self.w), d, o, false, false)
+        if self.max_only {
+            let live = MockPatchSession::load_frame(d)?;
+            let sess = MockPatchSession {
+                reference: &self.pixels,
+                w: self.w,
+                h: self.h,
+                live,
+                staged: None,
+                ignore_patches: false,
+                max_only: true,
+                stale_on_apply: false,
+            };
+            return sess.score_buf(&sess.live);
+        }
+        let mut out = evaluate(&self.pixels, (self.w, self.h, self.w), d, o, false, false)?;
+        out.spec = ScoreSpec::new("mse", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::LinearEnergy)
+            .with_spatial_pooling(SpatialPooling::Mean);
+        Ok(out)
     }
 }
 impl PreparePatchSession for PatchCache {
@@ -827,18 +887,27 @@ impl PreparePatchSession for PatchCache {
         = MockPatchSession<'a>
     where
         Self: 'a;
+    fn supports_patch_session(&self) -> bool {
+        self.supports_patch
+    }
     fn warm_patch_session<'a>(
         &'a self,
         baseline: &FrameView<'_>,
         o: EvalOpts<'_>,
     ) -> MetricResult<Self::Session<'a>> {
         admission(baseline, o, false)?;
+        if !self.supports_patch {
+            return fail(MetricError::new(ErrorKind::UnsupportedRequest));
+        }
         Ok(MockPatchSession {
             reference: &self.pixels,
             w: self.w,
             h: self.h,
             live: MockPatchSession::load_frame(baseline)?,
+            staged: None,
             ignore_patches: self.ignore_patches,
+            max_only: self.max_only,
+            stale_on_apply: self.stale_on_apply,
         })
     }
 }
@@ -846,6 +915,9 @@ impl PatchSession for MockPatchSession<'_> {
     type Output = Output;
     fn is_deterministic(&self) -> bool {
         true
+    }
+    fn release_scratch(&mut self) {
+        self.staged = None;
     }
     fn with_current(
         &self,
@@ -860,6 +932,7 @@ impl PatchSession for MockPatchSession<'_> {
         _o: EvalOpts<'_>,
     ) -> MetricResult<Output> {
         self.live = Self::load_frame(baseline)?;
+        self.staged = None;
         self.score_buf(&self.live)
     }
     fn probe_patch(
@@ -884,23 +957,76 @@ impl PatchSession for MockPatchSession<'_> {
         if !self.ignore_patches {
             Self::splice_into(&mut self.live, self.w, region, patch)?;
         }
+        if !self.stale_on_apply {
+            self.staged = None;
+        }
         self.score_buf(&self.live)
+    }
+    fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+        Some(self)
+    }
+    fn as_staged_mut(&mut self) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+        Some(self)
+    }
+}
+impl StagedPatchSession for MockPatchSession<'_> {
+    fn has_staged(&self) -> bool {
+        self.staged.is_some()
+    }
+    fn stage_patch(
+        &mut self,
+        region: PixelRect,
+        patch: &FrameView<'_>,
+        _o: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>,
+    ) -> MetricResult<StageDecision> {
+        let mut tmp = self.live.clone();
+        Self::splice_into(&mut tmp, self.w, region, patch)?;
+        let out = self.score_buf(&tmp)?;
+        let decision = decide(&EvaluationRef::new(&out))?;
+        if decision == StageDecision::KeepAsBest {
+            self.staged = Some(tmp);
+        }
+        Ok(decision)
+    }
+    fn commit_staged(&mut self) -> MetricResult<()> {
+        let Some(next) = self.staged.take() else {
+            return fail(MetricError::new(ErrorKind::InvalidConfig));
+        };
+        self.live = next;
+        Ok(())
+    }
+    fn discard_staged(&mut self) {
+        self.staged = None;
     }
 }
 
 #[test]
 fn patch_session_splice_oracle_passes_faithful_and_catches_noop_session() {
     let p = profile().with_primary_map(None);
+    assert_conformance(check_patch_session(&PatchMock::default(), &p, 1e-12));
+    assert_conformance(check_staged_patch_session(&PatchMock::default(), &p, 1e-12));
+    // Runtime supports_patch_session() == false fails under default profile (anti-vacuous-pass)
+    // and passes when MetricProfile::with_supports_patch_session(false) is set explicitly.
+    let disabled = PatchMock {
+        supports_patch: false,
+        ..PatchMock::default()
+    };
+    assert_eq!(
+        check_patch_session(&disabled, &p, 1e-12)
+            .expect_err("supports_patch_session=false must not silently pass under default profile")
+            .check,
+        "patch_session"
+    );
     assert_conformance(check_patch_session(
-        &PatchMock {
-            ignore_patches: false,
-        },
-        &p,
+        &disabled,
+        &p.clone().with_supports_patch_session(false),
         1e-12,
     ));
     let err = check_patch_session(
         &PatchMock {
             ignore_patches: true,
+            ..PatchMock::default()
         },
         &p,
         1e-12,
@@ -912,6 +1038,438 @@ fn patch_session_splice_oracle_passes_faithful_and_catches_noop_session() {
         "unexpected error detail: {}",
         err.detail
     );
+
+    // SpatialPooling::Max-only metric suffers exact zero gradient on localized restore.
+    let err = check_patch_session(
+        &PatchMock {
+            max_only: true,
+            ..PatchMock::default()
+        },
+        &p,
+        1e-12,
+    )
+    .expect_err("SpatialPooling::Max-only patch session must fail rdo_score gradient check");
+    assert_eq!(err.check, "patch_session");
+    assert!(
+        err.detail.contains("SpatialPooling::Max"),
+        "unexpected error detail: {}",
+        err.detail
+    );
+
+    // Dual-score metric [Max primary, Mean secondary] passes check_patch_session because
+    // rdo_score() selects the Mean score and achieves non-zero localized gradient.
+    struct DualMaxMean;
+    struct DualOut(f64, f64);
+    static DUAL_SPECS: [ScoreSpec; 2] = [
+        ScoreSpec::new("peak", Direction::Lower)
+            .with_perfect(0.0)
+            .with_spatial_pooling(SpatialPooling::Max),
+        ScoreSpec::new("mean", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::LinearEnergy)
+            .with_spatial_pooling(SpatialPooling::Mean),
+    ];
+    impl Evaluation for DualOut {
+        fn scores(&self) -> impl Iterator<Item = Score<'_>> {
+            [
+                Score::new(&DUAL_SPECS[0], self.0),
+                Score::new(&DUAL_SPECS[1], self.1),
+            ]
+            .into_iter()
+        }
+    }
+    struct DualPrep(Vec<[f64; 3]>, usize);
+    struct DualSess<'a>(&'a [[f64; 3]], usize, Vec<[f64; 3]>);
+    fn score_dual(r: &[[f64; 3]], d: &[[f64; 3]]) -> DualOut {
+        let mut peak = 0.0f64;
+        let mut sum = 0.0f64;
+        for (a, b) in r.iter().zip(d.iter()) {
+            for c in 0..3 {
+                let diff = (a[c] - b[c]).abs();
+                peak = peak.max(diff);
+                sum += diff;
+            }
+        }
+        DualOut(peak, sum / (r.len() * 3) as f64)
+    }
+    impl Metric for DualMaxMean {
+        type Output = DualOut;
+        fn id(&self) -> MetricId {
+            MetricId::new("dual-max-mean", Implementation::new("mock", "0.1", 0))
+        }
+        fn evaluate(
+            &mut self,
+            r: &FrameView<'_>,
+            d: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            let mut prep = self.warm_reference(r, o)?;
+            prep.evaluate(d, o)
+        }
+    }
+    impl PrepareReference for DualMaxMean {
+        type Prepared = DualPrep;
+        fn warm_reference(&self, r: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<DualPrep> {
+            admission(r, o, false)?;
+            Ok(DualPrep(
+                MockPatchSession::load_frame(r)?,
+                r.size().0 as usize,
+            ))
+        }
+    }
+    impl WarmReference for DualPrep {
+        type Output = DualOut;
+        fn is_deterministic(&self) -> bool {
+            true
+        }
+        fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<DualOut> {
+            admission(d, o, false)?;
+            Ok(score_dual(&self.0, &MockPatchSession::load_frame(d)?))
+        }
+    }
+    impl PreparePatchSession for DualPrep {
+        type Session<'a> = DualSess<'a>;
+        fn warm_patch_session<'a>(
+            &'a self,
+            base: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<DualSess<'a>> {
+            admission(base, o, false)?;
+            Ok(DualSess(
+                &self.0,
+                self.1,
+                MockPatchSession::load_frame(base)?,
+            ))
+        }
+    }
+    impl PatchSession for DualSess<'_> {
+        type Output = DualOut;
+        fn is_deterministic(&self) -> bool {
+            true
+        }
+        fn with_current(
+            &self,
+            c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+        ) -> MetricResult<()> {
+            c(&EvaluationRef::new(&score_dual(self.0, &self.2)))
+        }
+        fn reset_candidate(
+            &mut self,
+            base: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            self.2 = MockPatchSession::load_frame(base)?;
+            Ok(score_dual(self.0, &self.2))
+        }
+        fn probe_patch(
+            &mut self,
+            region: PixelRect,
+            patch: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            let mut tmp = self.2.clone();
+            MockPatchSession::splice_into(&mut tmp, self.1, region, patch)?;
+            Ok(score_dual(self.0, &tmp))
+        }
+        fn apply_patch(
+            &mut self,
+            region: PixelRect,
+            patch: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            MockPatchSession::splice_into(&mut self.2, self.1, region, patch)?;
+            Ok(score_dual(self.0, &self.2))
+        }
+    }
+    assert_conformance(check_patch_session(
+        &DualMaxMean,
+        &profile()
+            .with_primary_map(None)
+            .with_scalar_keys(&["peak", "mean"]),
+        1e-12,
+    ));
+
+    // Corrupted secondary rdo_score (2x wrong mean while primary peak stays exact) MUST be caught!
+    struct BadSecondarySess<'a>(&'a [[f64; 3]], usize, Vec<[f64; 3]>);
+    struct BadDualPrep(DualPrep);
+    impl WarmReference for BadDualPrep {
+        type Output = DualOut;
+        fn is_deterministic(&self) -> bool {
+            true
+        }
+        fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<DualOut> {
+            self.0.evaluate(d, o)
+        }
+    }
+    impl PreparePatchSession for BadDualPrep {
+        type Session<'a> = BadSecondarySess<'a>;
+        fn warm_patch_session<'a>(
+            &'a self,
+            base: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<BadSecondarySess<'a>> {
+            admission(base, o, false)?;
+            Ok(BadSecondarySess(
+                &self.0.0,
+                self.0.1,
+                MockPatchSession::load_frame(base)?,
+            ))
+        }
+    }
+    impl PatchSession for BadSecondarySess<'_> {
+        type Output = DualOut;
+        fn is_deterministic(&self) -> bool {
+            true
+        }
+        fn with_current(
+            &self,
+            c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+        ) -> MetricResult<()> {
+            c(&EvaluationRef::new(&score_dual(self.0, &self.2)))
+        }
+        fn reset_candidate(
+            &mut self,
+            base: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            self.2 = MockPatchSession::load_frame(base)?;
+            Ok(score_dual(self.0, &self.2))
+        }
+        fn probe_patch(
+            &mut self,
+            region: PixelRect,
+            patch: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            let mut tmp = self.2.clone();
+            MockPatchSession::splice_into(&mut tmp, self.1, region, patch)?;
+            let mut out = score_dual(self.0, &tmp);
+            out.1 *= 2.0; // corrupt secondary rdo_score!
+            Ok(out)
+        }
+        fn apply_patch(
+            &mut self,
+            region: PixelRect,
+            patch: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            MockPatchSession::splice_into(&mut self.2, self.1, region, patch)?;
+            Ok(score_dual(self.0, &self.2))
+        }
+    }
+    struct BadDualMetric;
+    impl Metric for BadDualMetric {
+        type Output = DualOut;
+        fn id(&self) -> MetricId {
+            MetricId::new("bad-dual", Implementation::new("mock", "0.1", 0))
+        }
+        fn evaluate(
+            &mut self,
+            r: &FrameView<'_>,
+            d: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<DualOut> {
+            DualMaxMean.evaluate(r, d, o)
+        }
+    }
+    impl PrepareReference for BadDualMetric {
+        type Prepared = BadDualPrep;
+        fn warm_reference(&self, r: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<BadDualPrep> {
+            Ok(BadDualPrep(DualMaxMean.warm_reference(r, o)?))
+        }
+    }
+    let bad_err = check_patch_session(
+        &BadDualMetric,
+        &profile()
+            .with_primary_map(None)
+            .with_scalar_keys(&["peak", "mean"]),
+        1e-12,
+    )
+    .expect_err("corrupted secondary rdo_score must be caught by full-score splice oracle");
+    assert_eq!(bad_err.check, "patch_session");
+    assert!(bad_err.detail.contains("'mean'"), "{}", bad_err.detail);
+
+    // PSNR-only patch session (perfect == +inf, so loss() == None) passes check_patch_session.
+    struct PsnrMetric;
+    struct PsnrOut(f64);
+    static PSNR_SPEC: ScoreSpec = ScoreSpec::new("psnr", Direction::Higher)
+        .with_perfect(f64::INFINITY)
+        .with_spatial_pooling(SpatialPooling::Mean);
+    impl Evaluation for PsnrOut {
+        fn scores(&self) -> impl Iterator<Item = Score<'_>> {
+            core::iter::once(Score::new(&PSNR_SPEC, self.0))
+        }
+    }
+    fn score_psnr(r: &[[f64; 3]], d: &[[f64; 3]]) -> PsnrOut {
+        let mse = r
+            .iter()
+            .zip(d.iter())
+            .map(|(a, b)| (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>() / 3.0)
+            .sum::<f64>()
+            / r.len() as f64;
+        PsnrOut(if mse == 0.0 {
+            f64::INFINITY
+        } else {
+            -10.0 * mse.log10()
+        })
+    }
+    struct PsnrPrep(Vec<[f64; 3]>, usize);
+    struct PsnrSess<'a>(&'a [[f64; 3]], usize, Vec<[f64; 3]>);
+    impl Metric for PsnrMetric {
+        type Output = PsnrOut;
+        fn id(&self) -> MetricId {
+            MetricId::new("psnr", Implementation::new("mock", "0.1", 0))
+        }
+        fn evaluate(
+            &mut self,
+            r: &FrameView<'_>,
+            d: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<PsnrOut> {
+            let mut p = self.warm_reference(r, o)?;
+            p.evaluate(d, o)
+        }
+    }
+    impl PrepareReference for PsnrMetric {
+        type Prepared = PsnrPrep;
+        fn warm_reference(&self, r: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<PsnrPrep> {
+            admission(r, o, false)?;
+            Ok(PsnrPrep(
+                MockPatchSession::load_frame(r)?,
+                r.size().0 as usize,
+            ))
+        }
+    }
+    impl WarmReference for PsnrPrep {
+        type Output = PsnrOut;
+        fn is_deterministic(&self) -> bool {
+            true
+        }
+        fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<PsnrOut> {
+            admission(d, o, false)?;
+            Ok(score_psnr(&self.0, &MockPatchSession::load_frame(d)?))
+        }
+    }
+    impl PreparePatchSession for PsnrPrep {
+        type Session<'a> = PsnrSess<'a>;
+        fn warm_patch_session<'a>(
+            &'a self,
+            base: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<PsnrSess<'a>> {
+            admission(base, o, false)?;
+            Ok(PsnrSess(
+                &self.0,
+                self.1,
+                MockPatchSession::load_frame(base)?,
+            ))
+        }
+    }
+    impl PatchSession for PsnrSess<'_> {
+        type Output = PsnrOut;
+        fn is_deterministic(&self) -> bool {
+            true
+        }
+        fn with_current(
+            &self,
+            c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+        ) -> MetricResult<()> {
+            c(&EvaluationRef::new(&score_psnr(self.0, &self.2)))
+        }
+        fn reset_candidate(
+            &mut self,
+            base: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<PsnrOut> {
+            self.2 = MockPatchSession::load_frame(base)?;
+            Ok(score_psnr(self.0, &self.2))
+        }
+        fn probe_patch(
+            &mut self,
+            region: PixelRect,
+            patch: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<PsnrOut> {
+            let mut tmp = self.2.clone();
+            MockPatchSession::splice_into(&mut tmp, self.1, region, patch)?;
+            Ok(score_psnr(self.0, &tmp))
+        }
+        fn apply_patch(
+            &mut self,
+            region: PixelRect,
+            patch: &FrameView<'_>,
+            _o: EvalOpts<'_>,
+        ) -> MetricResult<PsnrOut> {
+            MockPatchSession::splice_into(&mut self.2, self.1, region, patch)?;
+            Ok(score_psnr(self.0, &self.2))
+        }
+    }
+    assert_conformance(check_patch_session(
+        &PsnrMetric,
+        &profile().with_primary_map(None).with_scalar_keys(&["psnr"]),
+        1e-9,
+    ));
+
+    // Stale staged slot after raw apply_patch is caught by check_staged_patch_session.
+    let err = check_staged_patch_session(
+        &PatchMock {
+            stale_on_apply: true,
+            ..PatchMock::default()
+        },
+        &p,
+        1e-12,
+    )
+    .expect_err("stale staged slot after raw apply_patch must fail conformance");
+    assert_eq!(err.check, "staged_patch_session");
+    assert!(
+        err.detail.contains("apply_patch"),
+        "unexpected error detail: {}",
+        err.detail
+    );
+}
+
+#[test]
+fn max_threads_one_and_preferred_input_format_checks_enforce_contracts() {
+    let p = profile();
+    assert_conformance(check_max_threads_one(&mut Mock::default(), &p));
+
+    // Limited rejects max_threads=1 -> caught by check_max_threads_one.
+    let err = check_max_threads_one(
+        &mut Limited {
+            inner: Mock::default(),
+            no_maps: false,
+        },
+        &p.clone().with_inputs(true, false, false),
+    )
+    .expect_err("refusing max_threads(1) must fail check_max_threads_one");
+    assert_eq!(err.check, "max_threads_one");
+
+    // Declaring a preferred_input_format unsupported by MetricProfile fails admission.
+    struct MisdeclaredPref(Mock);
+    impl Metric for MisdeclaredPref {
+        type Output = Output;
+        fn id(&self) -> MetricId {
+            Metric::id(&self.0)
+        }
+        fn preferred_input_format(&self) -> InputFormatPreference {
+            InputFormatPreference::LinearRgbF32Planar
+        }
+        fn evaluate(
+            &mut self,
+            r: &FrameView<'_>,
+            d: &FrameView<'_>,
+            o: EvalOpts<'_>,
+        ) -> MetricResult<Output> {
+            Metric::evaluate(&mut self.0, r, d, o)
+        }
+    }
+    let err = check_input_admission(
+        &mut MisdeclaredPref(Mock::default()),
+        &profile().with_inputs(true, true, false),
+    )
+    .expect_err("preferred_input_format unsupported by profile must fail admission");
+    assert_eq!(err.check, "input_admission");
+    assert!(err.detail.contains("preferred_input_format"));
 }
 
 struct ShareSemanticsMock {

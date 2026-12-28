@@ -89,6 +89,49 @@ impl OwnedPackedFrame {
         }
         Ok(())
     }
+    /// Deterministically perturb every active channel sample inside `r` by
+    /// `delta` (in `[0.0, 0.4]`), shifting away from clipping bounds so every
+    /// sample changes cleanly.
+    pub(crate) fn perturb_rect(&mut self, r: PixelRect, delta: f32) -> Result<(), Failure> {
+        if r.x.checked_add(r.width).is_none_or(|x| x > self.w)
+            || r.y.checked_add(r.height).is_none_or(|y| y > self.h)
+        {
+            return Err(fail("fixture", "packed perturb_rect out of bounds"));
+        }
+        let bpp = self.format.layout().bytes_per_pixel();
+        let x_bytes = r.x as usize * bpp;
+        let row_bytes = r.width as usize * bpp;
+        match &mut self.data {
+            Samples::Bytes(dst) => {
+                let step = (delta * 240.0).round().clamp(1.0, 100.0) as u8;
+                for dy in 0..r.height as usize {
+                    let y = r.y as usize + dy;
+                    let off = y * self.stride + x_bytes;
+                    for b in &mut dst[off..off + row_bytes] {
+                        *b = if *b <= 128 {
+                            b.saturating_add(step)
+                        } else {
+                            b.saturating_sub(step)
+                        };
+                    }
+                }
+            }
+            Samples::Floats(dst) => {
+                let fpp = bpp / 4;
+                let dst_stride = self.stride / 4;
+                let x_f = r.x as usize * fpp;
+                let row_f = r.width as usize * fpp;
+                for dy in 0..r.height as usize {
+                    let y = r.y as usize + dy;
+                    let off = y * dst_stride + x_f;
+                    for v in &mut dst[off..off + row_f] {
+                        *v = if *v <= 0.5 { *v + delta } else { *v - delta };
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     /// Poison all retained source storage and immediately drop the owner.
     pub fn poison_and_drop(mut self) {
         match &mut self.data {
@@ -160,6 +203,26 @@ impl OwnedPlanarFrame {
                 let s_off = y * src.strides[c] + x0;
                 self.planes[c][d_off..d_off + rw]
                     .copy_from_slice(&src.planes[c][s_off..s_off + rw]);
+            }
+        }
+        Ok(())
+    }
+    /// Deterministically perturb every active sample inside `r` across all 3 planes.
+    pub(crate) fn perturb_rect(&mut self, r: PixelRect, delta: f32) -> Result<(), Failure> {
+        if r.x.checked_add(r.width).is_none_or(|x| x > self.w)
+            || r.y.checked_add(r.height).is_none_or(|y| y > self.h)
+        {
+            return Err(fail("fixture", "planar perturb_rect out of bounds"));
+        }
+        let x0 = r.x as usize;
+        let rw = r.width as usize;
+        for c in 0..3 {
+            for dy in 0..r.height as usize {
+                let y = r.y as usize + dy;
+                let off = y * self.strides[c] + x0;
+                for v in &mut self.planes[c][off..off + rw] {
+                    *v = if *v <= 0.5 { *v + delta } else { *v - delta };
+                }
             }
         }
         Ok(())
@@ -410,6 +473,12 @@ impl OwnedFrame {
             (Self::Packed(d), Self::Packed(s)) => d.splice_rect(r, s),
             (Self::Planar(d), Self::Planar(s)) => d.splice_rect(r, s),
             _ => Err(fail("fixture", "frame domain mismatch in splice_rect")),
+        }
+    }
+    pub(crate) fn perturb_rect(&mut self, r: PixelRect, delta: f32) -> Result<(), Failure> {
+        match self {
+            Self::Packed(d) => d.perturb_rect(r, delta),
+            Self::Planar(d) => d.perturb_rect(r, delta),
         }
     }
     pub(crate) fn view(&self) -> FrameView<'_> {

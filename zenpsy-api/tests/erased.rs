@@ -277,3 +277,71 @@ fn packed<'a, 'b>(f: &'b FrameView<'a>) -> &'b PixelView<'a> {
     };
     p
 }
+
+#[test]
+fn box_warm_reference_forwards_evaluate_shared_and_preferred_format() {
+    struct SharedMetric;
+    struct SharedPrepared(u64);
+    impl Metric for SharedMetric {
+        type Output = NativeB;
+        fn id(&self) -> MetricId {
+            MetricId::new("shared", Implementation::new("test", "1", 1))
+        }
+        fn preferred_input_format(&self) -> InputFormatPreference {
+            InputFormatPreference::LinearRgbF32Planar
+        }
+        fn evaluate(
+            &mut self,
+            r: &FrameView<'_>,
+            d: &FrameView<'_>,
+            _: EvalOpts<'_>,
+        ) -> MetricResult<NativeB> {
+            Ok(NativeB((sum(r) + sum(d)) as f64))
+        }
+    }
+    impl PrepareReference for SharedMetric {
+        type Prepared = SharedPrepared;
+        fn warm_reference(
+            &self,
+            r: &FrameView<'_>,
+            _: EvalOpts<'_>,
+        ) -> MetricResult<SharedPrepared> {
+            Ok(SharedPrepared(sum(r)))
+        }
+    }
+    impl WarmReference for SharedPrepared {
+        type Output = NativeB;
+        fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<NativeB> {
+            self.evaluate_shared(d, o)
+        }
+        fn evaluate_shared(&self, d: &FrameView<'_>, _: EvalOpts<'_>) -> MetricResult<NativeB> {
+            Ok(NativeB((self.0 + sum(d)) as f64))
+        }
+    }
+
+    fn call_via_warm_trait<W: WarmReference>(w: &W, d: &FrameView<'_>) -> f64 {
+        let mut out = -1.0;
+        w.with_evaluation_shared(d, EvalOpts::new(), &mut |e| {
+            out = e.primary_score().unwrap().value;
+            Ok(())
+        })
+        .unwrap();
+        let owned = w.evaluate_shared(d, EvalOpts::new()).unwrap();
+        assert_eq!(owned.primary_score().unwrap().value, out);
+        out
+    }
+
+    let boxed_metric: Box<DynMetric<'_>> = Box::new(Erased::new(SharedMetric));
+    assert_eq!(
+        boxed_metric.preferred_input_format(),
+        InputFormatPreference::LinearRgbF32Planar
+    );
+
+    let factory: Box<dyn DynPrepareReference> = Box::new(Erased::new(SharedMetric).enable_sync());
+    let warm: Box<dyn DynWarmReference + Send + Sync> = factory
+        .warm_reference_erased_sync(&view(2), EvalOpts::new())
+        .unwrap()
+        .unwrap();
+    // Calls WarmReference::evaluate_shared & with_evaluation_shared through Box<P> impl directly.
+    assert_eq!(call_via_warm_trait(&warm, &view(2)), 156.0);
+}

@@ -9,25 +9,25 @@
 ## summary
 #
 #   pub modules                                 3
-#   pub types (struct/enum/trait/alias)        92
+#   pub types (struct/enum/trait/alias)        96
 #   pub consts/statics                        316
 #   pub macros                                  1
 #   free functions                             13
-#   inherent methods                          228
+#   inherent methods                          252
 #   struct fields                              70
-#   enum variants                              92
+#   enum variants                              98
 #   re-exports                                  4
-#   trait roster entries (type × trait)       217
-#   conditional trait impls (verbatim)         21
-#   auto-trait-complete types                  34
+#   trait roster entries (type × trait)       231
+#   conditional trait impls (verbatim)         23
+#   auto-trait-complete types                  36
 #   auto-trait exceptions                      15
 #
 # per-module pub lines:
-#   (root)                          650
+#   (root)                          684
 #   cues                             67
 #   resource                        102
 
-## items (693 lines)
+## items (727 lines)
 
 pub mod zenpsy_api
 pub use StopReason
@@ -344,6 +344,11 @@ pub fn FrameView<'a>::hdr_ref(&self) -> core::option::Option<&zenpixels::color::
 pub fn FrameView<'a>::height(&self) -> u32
 pub fn FrameView<'a>::size(&self) -> (u32, u32)
 pub fn FrameView<'a>::width(&self) -> u32
+#[non_exhaustive] pub enum InputFormatPreference
+pub InputFormatPreference::LinearRgbF32Packed
+pub InputFormatPreference::LinearRgbF32Planar
+pub InputFormatPreference::SrgbU8Packed
+pub InputFormatPreference::Unspecified
 #[non_exhaustive] pub enum MapNormalization
 pub MapNormalization::AdditiveShare
 pub MapNormalization::Density
@@ -391,6 +396,9 @@ pub SpatialPooling::Lp(u8)
 pub SpatialPooling::Max
 pub SpatialPooling::Mean
 pub SpatialPooling::Unspecified
+pub enum StageDecision
+pub StageDecision::Discard
+pub StageDecision::KeepAsBest
 #[non_exhaustive] pub enum StorageKind [also: resource]
 pub StorageKind::Banded
 pub StorageKind::Contiguous
@@ -429,6 +437,7 @@ pub fn EvaluationRef<'a>::map(self, &str) -> core::option::Option<MapView<'a>>
 pub fn EvaluationRef<'a>::new<T: Evaluation>(&'a T) -> Self
 pub fn EvaluationRef<'a>::primary_map(self) -> core::option::Option<MapView<'a>>
 pub fn EvaluationRef<'a>::primary_score(self) -> core::option::Option<Score<'a>>
+pub fn EvaluationRef<'a>::rdo_score(self) -> core::option::Option<Score<'a>>
 pub fn EvaluationRef<'a>::score(self, &str) -> core::option::Option<Score<'a>>
 pub fn EvaluationRef<'a>::visit_maps(self, impl core::ops::function::FnMut(MapView<'a>))
 pub fn EvaluationRef<'a>::visit_scores(self, impl core::ops::function::FnMut(Score<'a>))
@@ -538,6 +547,8 @@ pub fn resource::PlanarLayoutSpec::new(&[zenpixels::layout::PlaneFormat]) -> Sel
 pub fn resource::PlanarLayoutSpec::planes(&self) -> &[zenpixels::layout::PlaneFormat]
 pub struct PreparedPatchSession<S>
 pub fn PreparedPatchSession<S>::apply_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<<S as PatchSession>::Output>
+pub fn PreparedPatchSession<S>::as_staged(&self) -> core::option::Option<&dyn StagedPatchSession<Output = <S as PatchSession>::Output>>
+pub fn PreparedPatchSession<S>::as_staged_mut(&mut self) -> core::option::Option<&mut dyn StagedPatchSession<Output = <S as PatchSession>::Output>>
 pub fn PreparedPatchSession<S>::bound_frame_spec(&self) -> resource::FrameSpec
 pub fn PreparedPatchSession<S>::is_deterministic(&self) -> bool
 pub fn PreparedPatchSession<S>::plan_patch(&self, zenpixels::layout::PixelRect, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
@@ -549,13 +560,20 @@ pub fn PreparedPatchSession<S>::try_patch(&mut self, zenpixels::layout::PixelRec
 pub fn PreparedPatchSession<S>::with_apply_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>, &mut dyn core::ops::function::FnMut(&EvaluationRef<'_>) -> MetricResult<()>) -> MetricResult<()>
 pub fn PreparedPatchSession<S>::with_current(&self, &mut dyn core::ops::function::FnMut(&EvaluationRef<'_>) -> MetricResult<()>) -> MetricResult<()>
 pub fn PreparedPatchSession<S>::with_probe_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>, &mut dyn core::ops::function::FnMut(&EvaluationRef<'_>) -> MetricResult<()>) -> MetricResult<()>
+pub fn PreparedPatchSession<S>::commit_staged(&mut self) -> MetricResult<()>
+pub fn PreparedPatchSession<S>::discard_staged(&mut self)
+pub fn PreparedPatchSession<S>::has_staged(&self) -> bool
+pub fn PreparedPatchSession<S>::stage_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>, &mut dyn core::ops::function::FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>) -> MetricResult<StageDecision>
 pub struct PreparedReference<P>
+pub fn PreparedReference<P>::patch_alignment_pixels(&self) -> core::option::Option<u32>
 pub fn PreparedReference<P>::patch_halo_pixels(&self) -> core::option::Option<u32>
 pub fn PreparedReference<P>::patch_session_memory(&self) -> core::option::Option<ReferenceMemory>
 pub fn PreparedReference<P>::plan_patch_session(&self, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
 pub fn PreparedReference<P>::prepare_patch_session(&self, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<PreparedPatchSession<<P as PreparePatchSession>::Session>>
+pub fn PreparedReference<P>::supports_patch_session(&self) -> bool
 pub fn PreparedReference<P>::plan_region(&self, zenpixels::layout::PixelRect, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
 pub fn PreparedReference<P>::prepare_region(&self, zenpixels::layout::PixelRect, EvalOpts<'_>) -> MetricResult<PreparedReference<<P as PrepareRegion>::Region>>
+pub fn PreparedReference<P>::region_alignment_pixels(&self) -> core::option::Option<u32>
 pub fn PreparedReference<P>::bound_frame_spec(&self) -> resource::FrameSpec
 pub fn PreparedReference<P>::map_specs(&self) -> &[ScoreSpec]
 pub fn PreparedReference<P>::plan_score(&self, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
@@ -626,10 +644,12 @@ pub fn DynPrepareReference::supports_sync_prepare(&self) -> bool
 pub fn DynPrepareReference::warm_reference_erased(&self, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<alloc::boxed::Box<dyn DynWarmReference>>
 pub fn DynPrepareReference::warm_reference_erased_sync(&self, &FrameView<'_>, EvalOpts<'_>) -> core::option::Option<MetricResult<alloc::boxed::Box<(dyn DynWarmReference + core::marker::Send + core::marker::Sync)>>>
 pub trait DynWarmReference: WarmReference<Output = ErasedEvaluation>
+pub fn DynWarmReference::patch_alignment_pixels(&self) -> core::option::Option<u32>
 pub fn DynWarmReference::patch_halo_pixels(&self) -> core::option::Option<u32>
 pub fn DynWarmReference::patch_session_memory(&self) -> core::option::Option<ReferenceMemory>
 pub fn DynWarmReference::plan_patch_session_erased(&self, &resource::ResourceQuery<'_>) -> core::option::Option<MetricResult<resource::ResourcePlan>>
 pub fn DynWarmReference::plan_region_erased(&self, zenpixels::layout::PixelRect, &resource::ResourceQuery<'_>) -> core::option::Option<MetricResult<resource::ResourcePlan>>
+pub fn DynWarmReference::region_alignment_pixels(&self) -> core::option::Option<u32>
 pub fn DynWarmReference::region_memory(&self, u32, u32) -> core::option::Option<ReferenceMemory>
 pub fn DynWarmReference::supports_patch_sessions(&self) -> bool
 pub fn DynWarmReference::supports_regions(&self) -> bool
@@ -641,6 +661,7 @@ pub fn Evaluation::map<'a>(&'a self, &str) -> core::option::Option<MapView<'a>>
 pub fn Evaluation::maps(&self) -> impl core::iter::traits::iterator::Iterator<Item = MapView<'_>>
 pub fn Evaluation::primary_map<'a>(&'a self) -> core::option::Option<MapView<'a>>
 pub fn Evaluation::primary_score<'a>(&'a self) -> core::option::Option<Score<'a>>
+pub fn Evaluation::rdo_score<'a>(&'a self) -> core::option::Option<Score<'a>>
 pub fn Evaluation::score<'a>(&'a self, &str) -> core::option::Option<Score<'a>>
 pub fn Evaluation::scores(&self) -> impl core::iter::traits::iterator::Iterator<Item = Score<'_>>
 pub fn Evaluation::visit_maps<'a>(&'a self, &mut dyn core::ops::function::FnMut(MapView<'a>))
@@ -653,6 +674,7 @@ pub fn Metric::is_symmetric(&self) -> bool
 pub fn Metric::map_specs(&self) -> &[ScoreSpec]
 pub fn Metric::min_size(&self) -> core::option::Option<(u32, u32)>
 pub fn Metric::plan_resources(&self, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
+pub fn Metric::preferred_input_format(&self) -> InputFormatPreference
 pub fn Metric::primary_map_key(&self) -> core::option::Option<&str>
 pub fn Metric::score_specs(&self) -> &[ScoreSpec]
 pub trait NoReferenceMetric
@@ -662,11 +684,14 @@ pub fn NoReferenceMetric::id(&self) -> MetricId
 pub fn NoReferenceMetric::map_specs(&self) -> &[ScoreSpec]
 pub fn NoReferenceMetric::min_size(&self) -> core::option::Option<(u32, u32)>
 pub fn NoReferenceMetric::plan_image_resources(&self, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
+pub fn NoReferenceMetric::preferred_input_format(&self) -> InputFormatPreference
 pub fn NoReferenceMetric::primary_map_key(&self) -> core::option::Option<&str>
 pub fn NoReferenceMetric::score_specs(&self) -> &[ScoreSpec]
 pub trait PatchSession
 pub type PatchSession::Output: Evaluation
 pub fn PatchSession::apply_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<Self::Output>
+pub fn PatchSession::as_staged(&self) -> core::option::Option<&dyn StagedPatchSession<Output = Self::Output>>
+pub fn PatchSession::as_staged_mut(&mut self) -> core::option::Option<&mut dyn StagedPatchSession<Output = Self::Output>>
 pub fn PatchSession::is_deterministic(&self) -> bool
 pub fn PatchSession::plan_patch(&self, zenpixels::layout::PixelRect, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
 pub fn PatchSession::probe_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<Self::Output>
@@ -678,9 +703,11 @@ pub fn PatchSession::with_current(&self, &mut dyn core::ops::function::FnMut(&Ev
 pub fn PatchSession::with_probe_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>, &mut dyn core::ops::function::FnMut(&EvaluationRef<'_>) -> MetricResult<()>) -> MetricResult<()>
 pub trait PreparePatchSession: WarmReference
 pub type PreparePatchSession::Session<'a> where Self: 'a: PatchSession<Output = Self::Output>
+pub fn PreparePatchSession::patch_alignment_pixels(&self) -> core::option::Option<u32>
 pub fn PreparePatchSession::patch_halo_pixels(&self) -> core::option::Option<u32>
 pub fn PreparePatchSession::patch_session_memory(&self) -> core::option::Option<ReferenceMemory>
 pub fn PreparePatchSession::plan_patch_session(&self, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
+pub fn PreparePatchSession::supports_patch_session(&self) -> bool
 pub fn PreparePatchSession::warm_patch_session<'a>(&'a self, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<Self::Session>
 pub trait PrepareReference: Metric
 pub type PrepareReference::Prepared: WarmReference<Output = Self::Output> + 'static
@@ -690,12 +717,18 @@ pub fn PrepareReference::warm_reference(&self, &FrameView<'_>, EvalOpts<'_>) -> 
 pub trait PrepareRegion: WarmReference
 pub type PrepareRegion::Region<'a> where Self: 'a: WarmReference<Output = Self::Output>
 pub fn PrepareRegion::plan_region(&self, zenpixels::layout::PixelRect, &resource::ResourceQuery<'_>) -> MetricResult<resource::ResourcePlan>
+pub fn PrepareRegion::region_alignment_pixels(&self) -> core::option::Option<u32>
 pub fn PrepareRegion::region_memory(&self, u32, u32) -> core::option::Option<ReferenceMemory>
 pub fn PrepareRegion::warm_region<'a>(&'a self, zenpixels::layout::PixelRect, EvalOpts<'_>) -> MetricResult<Self::Region>
 pub trait ResultMetricExt<T>
 pub type ResultMetricExt::Error
 pub fn ResultMetricExt::metric_err(self, &'static str, ErrorKind) -> MetricResult<T>
 pub fn ResultMetricExt::metric_err_with(self, &'static str, impl core::ops::function::FnOnce(&Self::Error) -> ErrorKind) -> MetricResult<T> where Self: core::marker::Sized
+pub trait StagedPatchSession: PatchSession
+pub fn StagedPatchSession::commit_staged(&mut self) -> MetricResult<()>
+pub fn StagedPatchSession::discard_staged(&mut self)
+pub fn StagedPatchSession::has_staged(&self) -> bool
+pub fn StagedPatchSession::stage_patch(&mut self, zenpixels::layout::PixelRect, &FrameView<'_>, EvalOpts<'_>, &mut dyn core::ops::function::FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>) -> MetricResult<StageDecision>
 pub trait WarmReference
 pub type WarmReference::Output: Evaluation
 pub fn WarmReference::evaluate(&mut self, &FrameView<'_>, EvalOpts<'_>) -> MetricResult<Self::Output>
@@ -721,9 +754,10 @@ pub fn validate_standard_rgb_spec(&resource::FrameSpec, (u32, u32)) -> MetricRes
 pub type DynMetric<'a> = (dyn Metric<Output = ErasedEvaluation> + 'a)
 pub type DynNoReferenceMetric<'a> = (dyn NoReferenceMetric<Output = ErasedEvaluation> + 'a)
 pub type DynPatchSession<'a> = (dyn PatchSession<Output = ErasedEvaluation> + 'a)
+pub type DynStagedPatchSession<'a> = (dyn StagedPatchSession<Output = ErasedEvaluation> + 'a)
 pub type MetricResult<T> = core::result::Result<T, whereat::at::At<MetricError>>
 
-## trait impls (52 types)
+## trait impls (54 types)
 
 Backend: Clone, Copy, Debug, Eq, Hash, PartialEq
 Direction: Clone, Copy, Debug, Eq, PartialEq
@@ -734,6 +768,7 @@ EvalOpts<'a>: Clone, Copy
 EvaluationRef<'a>: Clone, Copy
 FrameView<'a>: Clone, Debug, From<zenpixels::groups::ImageSignalView<'a>>, From<zenpixels::pixel::view::PixelView<'a>>, From<zenpixels::planar::PlanarView<'a>>
 Implementation: Clone, Copy, Debug, Eq, Hash, PartialEq
+InputFormatPreference: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 MapGrid: Clone, Copy, Debug, Eq, PartialEq
 MapNormalization: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 MapRequest<'a>: Clone, Copy, Debug, Eq, PartialEq
@@ -744,16 +779,17 @@ PairedEvaluation<T>: Evaluation
 PairedNoReference<M>: Metric
 PairedReference<M>: WarmReference
 PatchDecision: Clone, Copy, Debug, Eq, PartialEq
-PreparedPatchSession<S>: PatchSession
+PreparedPatchSession<S>: PatchSession, StagedPatchSession
 PreparedReference<P>: PreparePatchSession, PrepareRegion, WarmReference
 ReferenceMemory: Clone, Copy, Debug
 Score<'a>: Clone, Copy, Debug
 ScoreScale: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 ScoreSpec: Clone, Debug, PartialEq
 SpatialPooling: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+StageDecision: Clone, Copy, Debug, Eq, PartialEq
 alloc::boxed::Box<M>: Metric, NoReferenceMetric, PrepareReference, cues::CueModel
 alloc::boxed::Box<P>: PreparePatchSession, PrepareRegion, WarmReference
-alloc::boxed::Box<S>: PatchSession
+alloc::boxed::Box<S>: PatchSession, StagedPatchSession
 cues::CueKind: Clone, Copy, Debug, Eq, Hash, PartialEq
 cues::CueScale: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 cues::CueSpec: Clone, Debug, Eq, PartialEq
@@ -788,6 +824,7 @@ impl<P: PreparePatchSession, C> PreparePatchSession for Erased<P, C> where <P as
 impl<P: PrepareRegion, C> PrepareRegion for Erased<P, C> where <P as WarmReference>::Output: 'static
 impl<P: WarmReference, C> WarmReference for Erased<P, C> where <P as WarmReference>::Output: 'static
 impl<S: PatchSession, C> PatchSession for Erased<S, C> where <S as PatchSession>::Output: 'static
+impl<S: StagedPatchSession, C> StagedPatchSession for Erased<S, C> where <S as PatchSession>::Output: 'static
 impl<M: NoReferenceMetric + core::clone::Clone + 'static> PrepareReference for PairedNoReference<M> where <M as NoReferenceMetric>::Output: 'static
 impl<M: Metric, C> Metric for Erased<M, C> where <M as Metric>::Output: 'static
 impl<M: NoReferenceMetric, C> NoReferenceMetric for Erased<M, C> where <M as NoReferenceMetric>::Output: 'static
@@ -797,6 +834,7 @@ impl<M: NoReferenceMetric + core::clone::Clone + 'static> PrepareReference for P
 impl<M: PrepareReference, C: 'static> PrepareReference for Erased<M, C> where <M as Metric>::Output: 'static
 impl<P: PrepareRegion, C> PrepareRegion for Erased<P, C> where <P as WarmReference>::Output: 'static
 impl<T, E> ResultMetricExt<T> for core::result::Result<T, E> where E: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+impl<S: StagedPatchSession, C> StagedPatchSession for Erased<S, C> where <S as PatchSession>::Output: 'static
 impl<P: WarmReference, C> WarmReference for Erased<P, C> where <P as WarmReference>::Output: 'static
 
 ## auto traits

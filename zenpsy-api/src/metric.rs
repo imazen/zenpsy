@@ -200,15 +200,16 @@ impl<'a> EvalOpts<'a> {
     }
     /// Set an upper bound (`<= n`) on worker threads for this call.
     ///
-    /// Single-threaded (`1`-thread) implementations already satisfy any
-    /// `max_threads(n >= 1)` ceiling without needing to refuse. Only metrics
-    /// that would spawn `> n` worker threads and cannot cap or fall back to
-    /// serial execution must refuse with [`ErrorKind::UnsupportedRequest`].
+    /// Every metric must accept `n = 1` (`NonZeroUsize::MIN`) by running
+    /// serially rather than refusing with [`ErrorKind::UnsupportedRequest`].
+    /// A metric that cannot honor a larger limit may use fewer threads, but
+    /// must never spawn more than `n` worker threads.
     pub const fn with_max_threads(mut self, n: core::num::NonZeroUsize) -> Self {
         self.max_threads = Some(n);
         self
     }
-    /// Configured advisory worker ceiling.
+    /// Configured worker thread ceiling (metrics must never spawn more than
+    /// this many workers, and must accept `n = 1` by running serially).
     pub const fn max_threads(&self) -> Option<core::num::NonZeroUsize> {
         self.max_threads
     }
@@ -247,6 +248,40 @@ impl ReferenceMemory {
             .map(|s| self.persistent_bytes.saturating_add(s))
     }
 }
+/// Advisory hint for which [`FrameView`] representation a metric processes
+/// with the least conversion, for **opaque SDR BT.709 images of 8 bits or
+/// less**.
+///
+/// Encoders that can reconstruct into multiple layouts (for example YUV→sRGB
+/// `u8` vs YUV→linear BT.709 `f32` planes) inspect
+/// [`Metric::preferred_input_format`] to pick the lowest-overhead path without
+/// string-matching [`MetricId::family`].
+///
+/// This is a **speed hint, not an admission list**:
+/// - For higher bit depths (10-/12-bit SDR), HDR (PQ/HLG), wide gamut
+///   (Display P3, BT.2020), grayscale, or alpha-bearing frames, ignore this
+///   hint and pass the original frame; if the metric returns
+///   [`ErrorKind::UnsupportedInput`], convert explicitly with
+///   `zenpsy_api::convert` or composite alpha with `zenpsy_api::alpha`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum InputFormatPreference {
+    /// The metric has not declared a preference (default for metrics that do
+    /// not override [`Metric::preferred_input_format`]). The metric may still
+    /// reject unsupported formats.
+    #[default]
+    Unspecified,
+    /// Interleaved 8-bit sRGB (`zenpixels::formats::RGB8_SRGB`), avoiding
+    /// floating-point conversion for sRGB-native metrics.
+    SrgbU8Packed,
+    /// Three full-resolution `f32` linear BT.709 `[R, G, B]` planes
+    /// (`FrameView::Planar` with `ColorSpace::LINEAR_SRGB`), avoiding
+    /// interleaving and transfer conversion for linear planar pyramid metrics.
+    LinearRgbF32Planar,
+    /// Interleaved `f32` linear BT.709 RGB (`zenpixels::formats::RGBF32_LINEAR`).
+    LinearRgbF32Packed,
+}
+
 /// Full-reference image quality metric comparing a reference image to a
 /// candidate image.
 ///
@@ -283,6 +318,15 @@ pub trait Metric {
     /// configuration. `None` means unknown, dynamic, or `(1, 1)`.
     fn min_size(&self) -> Option<(u32, u32)> {
         None
+    }
+    /// Advisory input layout/transfer preference for minimum conversion
+    /// overhead on opaque SDR BT.709 inputs (`<= 8` bits per channel).
+    /// Defaults to [`InputFormatPreference::Unspecified`].
+    ///
+    /// Metrics still enforce exact [`FrameView`] admission and may accept
+    /// additional formats (including higher bit depths, wide-gamut, or HDR).
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        InputFormatPreference::Unspecified
     }
     /// Whether `evaluate(a, b, opts)` is symmetric under swapping inputs
     /// (`a <-> b`), e.g. unordered comparison metrics with no designated
@@ -388,10 +432,15 @@ pub trait WarmReference {
         let output = self.evaluate(candidate, opts)?;
         consumer(&EvaluationRef::new(&output))
     }
-    /// Thread-safe candidate scoring sharing this immutable reference cache without
-    /// reusing `&mut self` scratch (enabling parallel candidate scoring across worker
-    /// threads from one `Sync` prepared reference). Default refuses with
-    /// [`ErrorKind::UnsupportedRequest`].
+    /// Candidate scoring through `&self` without mutating reusable scratch,
+    /// allowing scoring while a [`crate::PatchSession`] borrows this reference
+    /// or concurrently from multiple threads when `Self: Sync`.
+    ///
+    /// Optional: the default refuses with [`ErrorKind::UnsupportedRequest`].
+    /// Implementers overriding this method should allocate per-call scratch
+    /// rather than holding a `Mutex` or `RefCell` across callbacks (which can
+    /// deadlock or panic if a callback re-enters). Each concurrent call may
+    /// allocate its own scratch.
     fn evaluate_shared(
         &self,
         _candidate: &FrameView<'_>,
@@ -428,6 +477,21 @@ pub trait PrepareRegion: WarmReference {
         Self: 'a;
     /// Region-specific memory estimate, or unknown.
     fn region_memory(&self, _width: u32, _height: u32) -> Option<ReferenceMemory> {
+        None
+    }
+    /// Required coordinate and dimension alignment in pixels for
+    /// [`Self::warm_region`], if the metric enforces pyramid-scale or tile
+    /// alignment (for example `Some(32)` for a 6-scale pyramid, `Some(8)` for
+    /// 8×8 blocks, or `Some(2)` for 2-scale metrics).
+    ///
+    /// When `Some(align)` (`align >= 1`), interior region origins `(x, y)` must
+    /// be multiples of `align`, and `(width, height)` must be multiples of
+    /// `align` unless reaching the right or bottom frame edge (`x + width ==
+    /// frame_width` or `y + height == frame_height`). Misaligned rectangles
+    /// must be rejected with [`ErrorKind::InvalidInput`]. `None` means no
+    /// alignment requirement beyond subsampled planar chroma grids (or
+    /// unspecified).
+    fn region_alignment_pixels(&self) -> Option<u32> {
         None
     }
     /// Pre-allocation resource plan for [`Self::warm_region`].
@@ -483,7 +547,7 @@ pub(crate) fn admit(v: &FrameView<'_>, opts: EvalOpts<'_>) -> MetricResult<()> {
 // O(n²) comparisons deliberately trade repeated borrowed visits for zero heap
 // allocation, including erased visitors. Implementations expose stable output sets.
 #[track_caller]
-pub(crate) fn validate(
+pub(crate) fn validate_output(
     view: &EvaluationRef<'_>,
     opts: EvalOpts<'_>,
     size: (u32, u32),
@@ -558,6 +622,15 @@ pub(crate) fn validate(
         }
         _ => {}
     }
+    Ok(())
+}
+#[track_caller]
+pub(crate) fn validate(
+    view: &EvaluationRef<'_>,
+    opts: EvalOpts<'_>,
+    size: (u32, u32),
+) -> MetricResult<()> {
+    validate_output(view, opts, size)?;
     opts.checkpoint()
 }
 #[track_caller]
@@ -685,8 +758,16 @@ impl<P: WarmReference> PreparedReference<P> {
             opts.checkpoint()
         })
     }
-    /// Thread-safe candidate scoring sharing this immutable reference cache (`&self`),
-    /// admitting candidate interpretation and validating the native assessment.
+    /// Score `candidate` through `&self`, allowing scoring while a
+    /// [`crate::PreparedPatchSession`] borrows this reference or concurrently
+    /// across threads when `P: Sync`.
+    ///
+    /// Optional: metrics that do not override [`WarmReference::evaluate_shared`]
+    /// refuse with [`ErrorKind::UnsupportedRequest`]. Because [`Self::score`]
+    /// requires `&mut self` (and cannot be called while a patch session is
+    /// open), probe `score_shared` with plain [`EvalOpts::new()`] before
+    /// opening a patch session (for example while scoring the baseline frame)
+    /// if you need to fall back to `&mut self`.
     #[track_caller]
     pub fn score_shared(
         &self,
@@ -742,8 +823,35 @@ impl<P: WarmReference> PreparedReference<P> {
     }
 }
 impl<P: PrepareRegion> PreparedReference<P> {
+    /// Required region coordinate/dimension alignment in pixels, if declared
+    /// by the underlying [`PrepareRegion`] implementation.
+    pub fn region_alignment_pixels(&self) -> Option<u32> {
+        self.inner.region_alignment_pixels()
+    }
+    #[track_caller]
+    fn check_region_alignment(&self, region: PixelRect) -> MetricResult<()> {
+        if let Some(align) = self.inner.region_alignment_pixels()
+            && align > 1
+        {
+            let (fw, fh) = self.binding.size();
+            let x_end = region.x + region.width;
+            let y_end = region.y + region.height;
+            let aligned = region.x.is_multiple_of(align)
+                && region.y.is_multiple_of(align)
+                && (x_end.is_multiple_of(align) || x_end == fw)
+                && (y_end.is_multiple_of(align) || y_end == fh);
+            if !aligned {
+                return fail(
+                    MetricError::new(ErrorKind::InvalidInput)
+                        .with_message("region rectangle does not satisfy region_alignment_pixels"),
+                );
+            }
+        }
+        Ok(())
+    }
     /// Pre-allocation resource plan for [`Self::prepare_region`], checking
-    /// region bounds, subsampling geometry, and pixel limits first.
+    /// region bounds, subsampling geometry, [`Self::region_alignment_pixels`]
+    /// (`ErrorKind::InvalidInput`), and pixel limits first.
     #[track_caller]
     pub fn plan_region(
         &self,
@@ -751,15 +859,18 @@ impl<P: PrepareRegion> PreparedReference<P> {
         query: &ResourceQuery<'_>,
     ) -> MetricResult<ResourcePlan> {
         self.binding.admit_region_rect(region, query)?;
+        self.check_region_alignment(region)?;
         self.inner.plan_region(region, query).at()
     }
     /// Create a region scorer for `region` that borrows this prepared reference
     /// without recopying the reference pixels.
     ///
-    /// Checks non-empty bounds, coordinate overflow, pixel limits, and planar
-    /// subsampling alignment. Candidates passed to the returned region scorer
-    /// must match `(region.width, region.height)` and the derived subsampling
-    /// phase.
+    /// Checks non-empty bounds, coordinate overflow, pixel limits, planar
+    /// subsampling alignment, and [`Self::region_alignment_pixels`] (returning
+    /// [`ErrorKind::InvalidInput`] for misaligned origins or misaligned interior
+    /// dimensions while allowing aligned partial tiles reaching the frame edge).
+    /// Candidates passed to the returned region scorer must match
+    /// `(region.width, region.height)` and the derived subsampling phase.
     #[track_caller]
     pub fn prepare_region(
         &self,
@@ -768,6 +879,7 @@ impl<P: PrepareRegion> PreparedReference<P> {
     ) -> MetricResult<PreparedReference<P::Region<'_>>> {
         operation(opts, "prepare reference region", |opts| {
             let binding = self.binding.region(region, opts)?;
+            self.check_region_alignment(region)?;
             let inner = self.inner.warm_region(region, opts).at()?;
             opts.checkpoint()?;
             Ok(PreparedReference { binding, inner })
@@ -829,6 +941,9 @@ impl<P: PrepareRegion> PrepareRegion for PreparedReference<P> {
         P: 'a;
     fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
         self.inner.region_memory(w, h)
+    }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        self.inner.region_alignment_pixels()
     }
     fn plan_region(
         &self,

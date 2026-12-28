@@ -278,6 +278,17 @@ impl<'a> Score<'a> {
         self.spec.loss(self.value)
     }
 }
+/// Whether a [`ScoreSpec`] defines a finite ordered distance from `perfect`
+/// (determined strictly from the descriptor so selection never flips across
+/// candidates when a value is `+inf`).
+const fn has_finite_loss_spec(spec: &ScoreSpec) -> bool {
+    !matches!(spec.direction(), Direction::Unordered)
+        && match spec.perfect() {
+            Some(p) => p.is_finite(),
+            None => false,
+        }
+}
+
 /// Result of a quality metric evaluation: one or more named scalar scores plus
 /// optional spatial error maps (heatmaps).
 ///
@@ -339,6 +350,47 @@ pub trait Evaluation {
             }
         });
         out
+    }
+    /// Pick a score suited to comparing small local edits (rate-distortion
+    /// optimization, or RDO) in a single zero-allocation pass.
+    ///
+    /// A maximum-based score ([`SpatialPooling::Max`]) often does not change
+    /// when you edit a block that is not the worst pixel in the frame, so this
+    /// prefers scores that respond to local edits. Selection depends strictly
+    /// on each [`ScoreSpec`] descriptor (never on runtime values, so the
+    /// chosen score key stays fixed across candidates):
+    ///
+    /// 1. First [`ScoreScale::LinearEnergy`] score whose
+    ///    [`ScoreSpec::spatial_pooling`] is not [`SpatialPooling::Max`] and
+    ///    whose descriptor defines an ordered finite [`ScoreSpec::perfect`],
+    /// 2. Else first score whose [`ScoreSpec::spatial_pooling`] is not
+    ///    [`SpatialPooling::Max`] and whose descriptor defines an ordered
+    ///    finite [`ScoreSpec::perfect`],
+    /// 3. Else [`Self::primary_score`].
+    ///
+    /// Compare candidates with [`Score::loss`], which may still be `None` (for
+    /// example PSNR where `perfect` is `∞`). Check `score.spec.scale()` before
+    /// assuming the loss is linear for a fixed Lagrangian multiplier `λ`.
+    /// Metric implementers emitting multiple `LinearEnergy` outputs should
+    /// list the whole-image energy before single-component energies.
+    fn rdo_score<'a>(&'a self) -> Option<Score<'a>> {
+        let mut best_linear = None;
+        let mut best_non_max = None;
+        let mut first = None;
+        self.visit_scores(&mut |s| {
+            if first.is_none() {
+                first = Some(s);
+            }
+            if s.spec.spatial_pooling() != SpatialPooling::Max && has_finite_loss_spec(s.spec) {
+                if best_linear.is_none() && s.spec.scale() == ScoreScale::LinearEnergy {
+                    best_linear = Some(s);
+                }
+                if best_non_max.is_none() {
+                    best_non_max = Some(s);
+                }
+            }
+        });
+        best_linear.or(best_non_max).or(first)
     }
     /// Find a native map by exact key without allocating.
     fn map<'a>(&'a self, key: &str) -> Option<crate::MapView<'a>> {
@@ -416,6 +468,27 @@ impl<'a> EvaluationRef<'a> {
         });
         found
     }
+    /// Pick a score suited to comparing small local edits without allocating
+    /// (see [`Evaluation::rdo_score`] for the descriptor-based selection order).
+    pub fn rdo_score(self) -> Option<Score<'a>> {
+        let mut best_linear = None;
+        let mut best_non_max = None;
+        let mut first = None;
+        self.visit_scores(|s| {
+            if first.is_none() {
+                first = Some(s);
+            }
+            if s.spec.spatial_pooling() != SpatialPooling::Max && has_finite_loss_spec(s.spec) {
+                if best_linear.is_none() && s.spec.scale() == ScoreScale::LinearEnergy {
+                    best_linear = Some(s);
+                }
+                if best_non_max.is_none() {
+                    best_non_max = Some(s);
+                }
+            }
+        });
+        best_linear.or(best_non_max).or(first)
+    }
     /// Look up a named native map without allocating.
     pub fn map(self, key: &str) -> Option<crate::MapView<'a>> {
         let mut found = None;
@@ -447,5 +520,154 @@ impl<T: Evaluation> EvaluationAccess for T {
     }
     fn visit_maps<'a>(&'a self, visitor: &mut dyn FnMut(crate::MapView<'a>)) {
         Evaluation::visit_maps(self, visitor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErasedEvaluation;
+
+    struct VecEval(alloc::vec::Vec<(ScoreSpec, f64)>);
+    impl Evaluation for VecEval {
+        fn scores(&self) -> impl Iterator<Item = Score<'_>> {
+            self.0.iter().map(|(spec, v)| Score::new(spec, *v))
+        }
+    }
+
+    #[test]
+    fn rdo_score_prefers_non_max_linear_energy_then_non_max_then_primary() {
+        // 1. Headline Psychophysical + LinearEnergy -> picks LinearEnergy.
+        let ssim2 = VecEval(alloc::vec![
+            (
+                ScoreSpec::new("ssimulacra2", Direction::Higher)
+                    .with_perfect(100.0)
+                    .with_scale(ScoreScale::Psychophysical),
+                82.0,
+            ),
+            (
+                ScoreSpec::new("ssimulacra2.weighted_sum", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::LinearEnergy)
+                    .with_spatial_pooling(SpatialPooling::Mean),
+                0.15,
+            ),
+        ]);
+        assert_eq!(
+            ssim2.rdo_score().unwrap().spec.key(),
+            "ssimulacra2.weighted_sum"
+        );
+        assert_eq!(
+            EvaluationRef::new(&ssim2).rdo_score().unwrap().spec.key(),
+            "ssimulacra2.weighted_sum"
+        );
+
+        // 2. Max-pooled LinearEnergy is skipped in favor of non-Max LinearEnergy.
+        let max_energy = VecEval(alloc::vec![
+            (
+                ScoreSpec::new("e_max", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::LinearEnergy)
+                    .with_spatial_pooling(SpatialPooling::Max),
+                2.0,
+            ),
+            (
+                ScoreSpec::new("e_mean", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::LinearEnergy)
+                    .with_spatial_pooling(SpatialPooling::Mean),
+                0.5,
+            ),
+        ]);
+        assert_eq!(max_energy.rdo_score().unwrap().spec.key(), "e_mean");
+
+        // 3. Margarine/Butteraugli layout: Max first, followed by p1/p3 -> skips Max, picks first non-Max.
+        let marg = VecEval(alloc::vec![
+            (
+                ScoreSpec::new("max", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::PerceptualDistance)
+                    .with_spatial_pooling(SpatialPooling::Max),
+                3.5,
+            ),
+            (
+                ScoreSpec::new("p1", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::PerceptualDistance)
+                    .with_spatial_pooling(SpatialPooling::Mean),
+                0.4,
+            ),
+            (
+                ScoreSpec::new("p3", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::PerceptualDistance)
+                    .with_spatial_pooling(SpatialPooling::Lp(3)),
+                0.9,
+            ),
+        ]);
+        assert_eq!(marg.rdo_score().unwrap().spec.key(), "p1");
+        assert_eq!(
+            EvaluationRef::new(&marg).rdo_score().unwrap().spec.key(),
+            "p1"
+        );
+
+        // 4. Max primary + non-loss scores (Unordered, +inf perfect) -> falls back to primary.
+        let fallback = VecEval(alloc::vec![
+            (
+                ScoreSpec::new("only_max", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_spatial_pooling(SpatialPooling::Max),
+                1.2,
+            ),
+            (ScoreSpec::new("diag", Direction::Unordered), 0.5),
+            (
+                ScoreSpec::new("psnr", Direction::Higher).with_perfect(f64::INFINITY),
+                40.0,
+            ),
+        ]);
+        assert_eq!(fallback.rdo_score().unwrap().spec.key(), "only_max");
+
+        // 5. Descriptor-only selection stays invariant even if a score value is +inf.
+        let inf_first = VecEval(alloc::vec![
+            (
+                ScoreSpec::new("e1", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_positive_infinity(true)
+                    .with_scale(ScoreScale::LinearEnergy),
+                f64::INFINITY,
+            ),
+            (
+                ScoreSpec::new("e2", Direction::Lower)
+                    .with_perfect(0.0)
+                    .with_scale(ScoreScale::LinearEnergy),
+                1.0,
+            ),
+        ]);
+        assert_eq!(inf_first.rdo_score().unwrap().spec.key(), "e1");
+
+        // 6. Empty evaluation -> None.
+        let empty = VecEval(alloc::vec![]);
+        assert!(empty.rdo_score().is_none());
+        assert!(EvaluationRef::new(&empty).rdo_score().is_none());
+
+        // 7. Zero-allocation guarantee on both concrete and erased evaluations.
+        let info = allocation_counter::measure(|| {
+            assert_eq!(marg.rdo_score().unwrap().spec.key(), "p1");
+            assert_eq!(
+                EvaluationRef::new(&marg).rdo_score().unwrap().spec.key(),
+                "p1"
+            );
+        });
+        assert_eq!(info.count_total, 0);
+
+        let erased = ErasedEvaluation::new(marg);
+        let info = allocation_counter::measure(|| {
+            assert_eq!(erased.rdo_score().unwrap().spec.key(), "p1");
+            assert_eq!(
+                EvaluationRef::new(&erased).rdo_score().unwrap().spec.key(),
+                "p1"
+            );
+        });
+        assert_eq!(info.count_total, 0);
     }
 }

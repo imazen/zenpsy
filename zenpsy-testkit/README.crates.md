@@ -2,7 +2,7 @@
 
 # zenpsy-testkit
 
-Ready-made conformance test suite for crates implementing
+Pure safe-Rust conformance test suite for crates implementing
 [`zenpsy-api`](https://github.com/imazen/zenpsy/blob/main/zenpsy-api/README.md)
 image quality metrics (both crates live in the [`zenpsy`](https://github.com/imazen/zenpsy)
 repository).
@@ -10,13 +10,16 @@ repository).
 Add `zenpsy-testkit` under `[dev-dependencies]` to catch common API contract
 bugs automatically: mismatched dimensions, unapplied EXIF rotations, `NaN` or
 infinite pixels, reading past row stride padding, leaking heatmaps when none
-were requested, stale prepared caches, and swallowed cancellation requests.
+were requested, inconsistent `preferred_input_format()` / `supports_patch_session()`
+declarations, `EvalOpts::with_max_threads(1)` refusals, `SpatialPooling::Max`
+zero-gradient RDO deadlocks, stale prepared caches, and swallowed cancellation
+requests.
 
 This suite tests **API contracts and edge-case handling** — it does **not**
 verify your metric's math/perceptual accuracy, benchmark speed, or audit heap
 allocations. Add a separate unit test for your metric's actual scores.
 
-Uses `std` (intended for tests) · `#![forbid(unsafe_code)]` · Rust 1.89+ (edition 2024) · pairs with `zenpsy-api` 0.1.
+Uses `std` (intended for tests) · Pure safe-Rust · Rust 1.89+ (edition 2024) · pairs with `zenpsy-api` 0.1.
 
 ## Quick start
 
@@ -33,9 +36,9 @@ inside a normal `#[test]`.
 
 `MetricProfile::new()` defaults to accepting all three SDR RGB formats (sRGB
 RGB8 packed, linear RGB f32 packed, linear RGB f32 planar), minimum size `8×8`,
-`64×64` test images, deterministic scores, and no heatmaps. Override whatever
-differs for your metric — formats you disable are tested to ensure your metric
-rejects them cleanly.
+`64×64` test images, accepting `EvalOpts::with_max_threads(1)`, deterministic
+scores, and no heatmaps. Override whatever differs for your metric — formats
+you disable are tested to ensure your metric rejects them cleanly.
 
 For example, to test the RGB8-only `MeanAbsDiff` metric from the `zenpsy-api`
 README:
@@ -76,10 +79,12 @@ Add whichever of these match the optional traits your metric implements:
 
 | Trait implemented | Check to call | What it verifies |
 |---|---|---|
-| `PrepareReference` | `check_prepared(&mut m, &profile)` | Prepared cache survives poisoning/dropping the reference buffer, matches one-shot scoring, and propagates `with_evaluation` callback errors (`check_prepared_reference` if you only have `&m`) |
+| `PrepareReference` | `check_prepared(&mut m, &profile)` | Prepared cache survives poisoning/dropping the reference buffer, matches one-shot scoring, verifies `score_shared` / `with_evaluation_shared` when supported, and propagates `with_evaluation` callback errors (`check_prepared_reference` if you only have `&m`) |
 | `DynPrepareReference` | `check_prepared_erased(&Erased::new(m).enable_sync(), &profile)` | Type-erased preparation including `Send + Sync` prepared caches |
-| `PrepareRegion` (`Prepared: Sync`) | `check_regions(&m, &profile)` | Concurrent tile scoring from a shared prepared reference, bounds/overflow rejections, and smaller region memory estimates |
-| `PreparePatchSession` | `check_patch_session(&m, &profile, max_abs_delta)` | `probe_patch` is read-only, `try_patch` rollback restores state, `apply_patch` matches full-frame scoring within `max_abs_delta` (e.g. `1e-5` for float drift), and `reset_candidate` restores baseline |
+| `PrepareRegion` (`Prepared: Sync`) | `check_regions(&m, &profile)` | Concurrent tile scoring and concurrent `score_shared` from a shared prepared reference, enforced `region_alignment_pixels()` validation (rejecting misaligned rectangles with `InvalidInput`), bounds/overflow rejections, and smaller region memory estimates |
+| `PreparePatchSession` | `check_patch_session(&m, &profile, max_abs_delta)` | `supports_patch_session()` agreement with `MetricProfile::with_supports_patch_session`, advisory `patch_alignment_pixels()` validation, `score_shared` while a session is open, `probe_patch` read-only invariant, `try_patch` rollback, full-score (every emitted score, including `rdo_score`) splice-oracle parity within `max_abs_delta`, non-zero localized single-block `rdo_score()` gradient (including metrics without finite `loss()`, such as PSNR), and `reset_candidate` |
+| `StagedPatchSession` | `check_staged_patch_session(&m, &profile, max_abs_delta)` | `as_staged()` / `as_staged_mut()` discovery, multi-alternative `KeepAsBest`/`Discard` state machine, full-score oracle parity, empty `commit_staged()` -> `InvalidConfig`, read-only preservation across `probe_patch`/`try_patch(Rollback)`/errors, and invalidation on `apply_patch`/`try_patch(Commit)`/`reset_candidate`/`release_scratch` |
+| Single-thread cap (`max_threads(1)`) | `check_max_threads_one(&mut m, &profile)` | Enforces serial fallback for `EvalOpts::with_max_threads(NonZeroUsize::MIN)` on every supported input domain (also run by default in `check_metric`) |
 | Cancellation / progress (`how-far`) | `pulse::check_metric_pulse`, `check_prepare_and_score_pulse`, `check_region_pulse` | Runs one discovery pass to find every checkpoint, then replays stopping at each checkpoint with `Cancelled` and `TimedOut` |
 | Resource planning & calibration | `check_resource_plan`, `check_prepared_resource_plan`, `check_region_resource_plan`, `check_patch_resource_plan`, `check_erased_resource_plan`, `calibration::*` | Verifies pre-allocation bounds/invariants, cache-charged-once semantics, concurrent scratch scaling, orchestrator admission helpers, `zenpsy-cal-v1` JSONL capture/replay, `ExternalRunner`, and offline holdout validation |
 | Spatial map normalization & pooling | `check_map_semantics(&mut m, &profile)` | Verifies `ScoreScale`, `MapNormalization` (`Density` vs `AdditiveShare`), `SpatialPooling`, tile-partition conservation via `MapView::visit_rect_densities`, and `AdditiveShare` energy-sum agreement |
@@ -108,7 +113,8 @@ fn prepared_and_cancellation_conform() {
 - `.with_primary_map(Some("diff_map"))` — assert that score-only calls emit no maps, requesting `"diff_map"` returns it, and requesting an unknown map fails with `ErrorKind::NoMap`.
 - `.with_sample_size((w, h))` — change the default `64×64` test image size (must be `>= min_size`).
 - `.with_deterministic(false)` — skip bit-identical repeat checks if your metric is intentionally nondeterministic.
-- `.with_max_threads(Some(true | false))` — assert `EvalOpts::with_max_threads` is accepted or cleanly refused (`None`, the default, skips this check).
+- `.with_max_threads(Some(true | false) | None)` — assert `EvalOpts::with_max_threads(1)` is accepted (`Some(true)`, the default) or cleanly refused (`Some(false)`), or skip (`None`).
+- `.with_supports_patch_session(false)` — declare that the active configuration intentionally returns `supports_patch_session() == false` (default `true`, so an accidentally disabled patch session cannot pass `check_patch_session` vacuously).
 - `.with_regions(rects)` / `.with_invalid_regions(rects)` — supply custom valid or invalid rectangles for `check_regions`.
 
 See the [rustdoc](https://docs.rs/zenpsy-testkit) for synthetic test fixtures
@@ -116,13 +122,17 @@ See the [rustdoc](https://docs.rs/zenpsy-testkit) for synthetic test fixtures
 
 ## Status
 
-The workspace targets `zenpsy-testkit` 0.1.2 with `zenpsy-api` 0.1.2.
+`zenpsy-testkit` is at `0.1.3` and pairs with `zenpsy-api` `0.1.3`.
 
 ### Production Supply Chain
 
-Non-dev `[dependencies]` (`#![forbid(unsafe_code)]`, `std`, intended for `[dev-dependencies]`):
+Non-dev `[dependencies]` (Pure safe-Rust, `std`, intended for `[dev-dependencies]`):
 - **Imazen-maintained (6 direct + 1 transitive):** `zenpsy-api`, `zenpixels`, `how-far`, `how-far-along`, `how-far-really`, `whereat` (plus transitive `enough`).
 - **Audited external:** `bytemuck` (POD casting & fallible allocs), `critical-section` (via `how-far-along`), and compile-time `bytemuck_derive` (`proc-macro2`, `quote`, `syn`, `unicode-ident`).
+
+## AI-Generated Code Notice
+
+Developed with AI coding assistance. Not all code has been manually line-reviewed; review critical paths before production use.
 
 ## License & Support
 

@@ -43,8 +43,10 @@ pub enum ErrorKind {
     /// e.g. a featureless image that makes a fitted statistic NaN where
     /// the reference implementation raises.
     Degenerate,
-    /// The metric's configuration or a request parameter is invalid
-    /// (a zero subsample factor, a non-positive p-norm).
+    /// The metric's configuration, a request parameter, or the current
+    /// session state is invalid (for example a zero subsample factor, a
+    /// non-positive p-norm, `skip_scores` without a map request, or
+    /// `StagedPatchSession::commit_staged` when nothing is staged).
     InvalidConfig,
     /// A map was requested from a metric that publishes none.
     NoMap,

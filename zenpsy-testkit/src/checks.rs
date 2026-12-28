@@ -151,6 +151,7 @@ pub fn check_identity_and_scores<M: Metric>(metric: &mut M, p: &MetricProfile) -
     profile(p)?;
     const C: &str = "identity_and_scores";
     let id = metric.id();
+    let pref = metric.preferred_input_format();
     if id.family().is_empty() || id.implementation().crate_name().is_empty() {
         return Err(fail(C, "empty metric identity"));
     }
@@ -214,6 +215,9 @@ pub fn check_identity_and_scores<M: Metric>(metric: &mut M, p: &MetricProfile) -
             if metric.id() != id {
                 return Err(fail(C, "metric identity changed during scoring"));
             }
+            if metric.preferred_input_format() != pref {
+                return Err(fail(C, "preferred_input_format() changed during scoring"));
+            }
         }
     }
     Ok(())
@@ -226,6 +230,21 @@ pub fn check_identity_and_scores<M: Metric>(metric: &mut M, p: &MetricProfile) -
 pub fn check_input_admission<M: Metric>(metric: &mut M, p: &MetricProfile) -> Conformance {
     profile(p)?;
     const C: &str = "input_admission";
+    let pref = metric.preferred_input_format();
+    let pref_supported = match pref {
+        InputFormatPreference::SrgbU8Packed => p.supports_srgb_packed,
+        InputFormatPreference::LinearRgbF32Packed => p.supports_linear_packed,
+        InputFormatPreference::LinearRgbF32Planar => p.supports_linear_planar,
+        _ => true,
+    };
+    if !pref_supported {
+        return Err(fail(
+            C,
+            format!(
+                "preferred_input_format() declared {pref:?}, which is marked unsupported in MetricProfile"
+            ),
+        ));
+    }
     for (domain, supported) in domains(p) {
         let r = domain.make(p.sample_size, false, false)?;
         let d = domain.make(p.sample_size, false, true)?;
@@ -568,6 +587,33 @@ pub fn check_map_semantics<M: Metric>(metric: &mut M, p: &MetricProfile) -> Conf
     }
     Ok(())
 }
+/// Verify that `EvalOpts::with_max_threads(NonZeroUsize::MIN)` (single-threaded
+/// ceiling) succeeds on every supported input domain and agrees with uncapped
+/// scoring when the metric is deterministic.
+///
+/// Single-threaded caps must fall back to serial execution rather than refusing
+/// with [`ErrorKind::UnsupportedRequest`].
+pub fn check_max_threads_one<M: Metric>(metric: &mut M, p: &MetricProfile) -> Conformance {
+    profile(p)?;
+    const C: &str = "max_threads_one";
+    for (domain, _) in domains(p).filter(|(_, v)| *v) {
+        let r = domain.make(p.sample_size, false, false)?;
+        let d = domain.make(p.sample_size, false, true)?;
+        let uncapped = native(score(metric, &r.view(), &d.view(), EvalOpts::new()), C)?;
+        let baseline = snapshot(&uncapped, p, p.sample_size, C)?;
+        let capped = native(
+            score(
+                metric,
+                &r.view(),
+                &d.view(),
+                EvalOpts::new().with_max_threads(core::num::NonZeroUsize::MIN),
+            ),
+            C,
+        )?;
+        same(&baseline, &snapshot(&capped, p, p.sample_size, C)?, p, C)?;
+    }
+    Ok(())
+}
 /// Run the standard full-reference conformance suite on a [`Metric`]:
 /// identity, scores, identical-pair perfection, input admission, rotations,
 /// `NaN`/Inf handling, row padding, and heatmaps.
@@ -593,6 +639,9 @@ impl<M: NoReferenceMetric> Metric for OneImage<'_, M> {
     }
     fn min_size(&self) -> Option<(u32, u32)> {
         self.0.min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        self.0.preferred_input_format()
     }
     fn evaluate(
         &mut self,

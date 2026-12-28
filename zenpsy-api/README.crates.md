@@ -2,15 +2,13 @@
 
 # zenpsy-api
 
-Shared Rust traits for still-image quality metrics — full-reference scorers comparing a candidate to its original (Butteraugli, Zensim, SSIMULACRA2, PSNR) and no-reference scorers judging a single image alone.
+Pure safe-Rust traits for still-image quality metrics — full-reference scorers comparing a candidate to its original (Butteraugli, Zensim, SSIMULACRA2, PSNR) and no-reference scorers judging a single image alone.
 
 `zenpsy-api` contains **no metric math of its own**. Libraries, encoders, and benchmarks depend on this small trait crate so callers can swap metrics without changing scoring code; applications pair it with an adapter (`butteraugli`, `zensim`, `fast-ssim2`, or a custom ~30-line impl below).
 
-`no_std + alloc` by default · `#![forbid(unsafe_code)]` · Rust 1.89+ (edition 2024) · re-exports [`zenpixels`](https://github.com/imazen/zenpixels) 0.6 at `zenpsy_api::zenpixels` and `how_far` at `zenpsy_api::how_far`.
+`no_std + alloc` by default · Pure safe-Rust · Rust 1.89+ (edition 2024) · re-exports [`zenpixels`](https://github.com/imazen/zenpixels) 0.6 at `zenpsy_api::zenpixels` and `how_far` at `zenpsy_api::how_far`.
 
 ## Quick start: score frames with any metric
-
-Add `zenpsy-api` (plus your chosen metric crate; `zenpixels` is re-exported).
 
 ```toml
 [dependencies]
@@ -18,7 +16,7 @@ zenpsy-api = "0.1"
 almost-enough = "0.4" # optional: cross-thread cancellation token (`Stopper`)
 ```
 
-Wrap decoded buffers in `FrameView`, then call `zenpsy_api::score` (one-shot) or `zenpsy_api::prepare_reference` (precompute reference once). Chain `EvalOpts` for thread caps, cooperative cancellation, and opt-in heatmaps (full compiling sample in [`examples/zenpsy-examples/examples/generic_scoring.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/generic_scoring.rs)):
+Wrap decoded buffers in `FrameView`, then call `zenpsy_api::score` (one-shot) or `zenpsy_api::prepare_reference` (precompute reference once). Chain `EvalOpts` for thread caps, cancellation, and opt-in heatmaps (full compiling sample: [`examples/zenpsy-examples/examples/generic_scoring.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/generic_scoring.rs)):
 
 ```rust,ignore
 use std::error::Error;
@@ -28,7 +26,7 @@ use zenpsy_api::how_far::StopOnly;
 use zenpsy_api::zenpixels::{PixelView, formats};
 use zenpsy_api::{
     ErrorKind, EvalOpts, Evaluation, FrameView, Metric, PrepareReference, is_stopped,
-    prepare_reference, score,
+    prepare_reference,
 };
 
 fn score_many<M: Metric + PrepareReference>(
@@ -61,12 +59,7 @@ fn score_many<M: Metric + PrepareReference>(
 
 ## Swapping in a concrete metric
 
-### Butteraugli (`butteraugli`, feature `zenpsy`)
-
-Enable `butteraugli`'s `zenpsy` feature (`default-features = false` drops
-`imgref`/`rgb`) and pass `butteraugli::ButteraugliMetric` into the same
-`prepare_reference` / `score` flow (full compiling sample in
-[`examples/zenpsy-examples/examples/butteraugli_adapter.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/butteraugli_adapter.rs)):
+Enable `butteraugli`'s `zenpsy` feature (`default-features = false` drops `imgref`/`rgb`) and pass `butteraugli::ButteraugliMetric` into `prepare_reference` / `score` (full sample: [`examples/zenpsy-examples/examples/butteraugli_adapter.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/butteraugli_adapter.rs)):
 
 ```toml
 [dependencies]
@@ -79,151 +72,110 @@ use butteraugli::{ButteraugliMetric, ButteraugliParams, Numerics};
 use zenpsy_api::zenpixels::{PixelView, formats};
 use zenpsy_api::{EvalOpts, Evaluation, FrameView, prepare_reference};
 
-// Configure Butteraugli-specific knobs via `ButteraugliParams`.
-// Note: through `zenpsy-api`, per-pixel diffmap generation is controlled per call
-// by `EvalOpts` (score-only by default, ignoring `ButteraugliParams::with_compute_diffmap`).
+// Diffmap generation is controlled per call by `EvalOpts` (score-only by default).
 let params = ButteraugliParams::new()
-    .with_intensity_target(250.0)        // HDR display peak in nits (default: 80.0)
-    .with_numerics(Numerics::LibjxlExact) // default: Numerics::Fast
-    .with_single_resolution(false);      // true skips half-scale pyramid
+    .with_intensity_target(250.0)        // display peak in nits (default: 80.0)
+    .with_numerics(Numerics::LibjxlExact);
 let metric = ButteraugliMetric::with_params(params);
 
 let ref_frame = FrameView::from(PixelView::from_bytes(&orig, w, h, &formats::RGB8_SRGB)?);
 let dist_frame = FrameView::from(PixelView::from_bytes(&dist, w, h, &formats::RGB8_SRGB)?);
 
 let mut prepared = prepare_reference(&metric, &ref_frame, EvalOpts::new())?;
-let eval = prepared.score(
-    &dist_frame,
-    EvalOpts::new().with_map(ButteraugliMetric::MAP_KEY), // "butteraugli.diffmap"
-)?;
-
-let max = eval.primary_score().unwrap();         // key: "butteraugli_max"
+let eval = prepared.score(&dist_frame, EvalOpts::new().with_map(ButteraugliMetric::MAP_KEY))?;
+let max = eval.primary_score().unwrap();         // "butteraugli_max"
 let p3  = eval.score("butteraugli_pnorm3").unwrap();
 let map = eval.map(ButteraugliMetric::MAP_KEY).unwrap();
 println!("max={:.4} pnorm3={:.4} map={}x{}", max.value, p3.value, map.width(), map.height());
 ```
 
-### Other adapters
-
-- **`zensim`** (feature `zenpsy`): [`zensim`](https://github.com/imazen/zensim) implements `Metric` and `PrepareReference` directly on `zensim::Zensim` (or via `zensim::zenpsy::ZenpsyMetric`; primary score `"zensim"`, map key `zensim::zenpsy::MAP_KEY` = `"zensim.diffmap"`).
-- **`fast-ssim2`** (feature `zenpsy`): [`fast-ssim2`](https://github.com/imazen/fast-ssim2) exposes `fast_ssim2::zenpsy::Ssimulacra2` implementing `Metric`, `PrepareReference`, `PrepareRegion`, and `PreparePatchSession` (primary score `"ssimulacra2"`, map key `fast_ssim2::zenpsy::MAP_KEY` = `"diffmap"`).
+- **`zensim`** (feature `zenpsy`): [`zensim`](https://github.com/imazen/zensim) implements `Metric` and `PrepareReference` directly on `zensim::Zensim` (primary score `"zensim"`, map key `zensim::zenpsy::MAP_KEY`).
+- **`fast-ssim2`** (feature `zenpsy`): [`fast-ssim2`](https://github.com/imazen/fast-ssim2) exposes `fast_ssim2::zenpsy::Ssimulacra2` implementing `Metric`, `PrepareReference`, `PrepareRegion`, and `PreparePatchSession` (primary score `"ssimulacra2"`, map key `fast_ssim2::zenpsy::MAP_KEY`).
 
 ## Non-sRGB, ICC, wide-gamut, and alpha inputs
 
-`zenpsy-api` metrics accept only the exact color space and layout they declare
-(for example BT.709 `RGB8_SRGB` or linear BT.709 `RGBF32_LINEAR` for Butteraugli)
-and **refuse** ICC profiles, wide-gamut primaries, alpha, or pending EXIF
-rotations with `ErrorKind::UnsupportedInput`.
+Metrics accept only the exact color space and layout they declare (for example BT.709 `RGB8_SRGB` or linear BT.709 `RGBF32_LINEAR`) and **refuse** ICC profiles, wide-gamut primaries, alpha, or pending EXIF rotations with `ErrorKind::UnsupportedInput`.
 
-### Built-in optional normalizers (`alpha` and `convert` features)
-
-For common tagged inputs (non-ICC Display P3, BT.2020, YCbCr planar, HDR PQ/HLG
-with explicit `DiffuseWhite`, and straight/premultiplied alpha), enable the
-default-off `alpha` and/or `convert` features:
-
-```toml
-[dependencies]
-zenpsy-api = { version = "0.1", features = ["alpha", "convert"] }
-```
-
-- **`zenpsy_api::alpha`** (`MattePattern`, `NormalizedFrame`, `normalize`):
-  composites alpha-bearing SDR frames onto a deterministic linear-light pattern
-  (`MattePattern::SmoothWave02To08` default, or `LinearNoise02To08`) so dark
-  shadow alpha corruption is never hidden by a solid black matte; passes opaque
-  frames through zero-copy.
-- **`zenpsy_api::convert`** (`ConvertedFrame`, `LinearPlanes`, `to_srgb8`,
-  `to_linear_bt709`, `to_linear_bt709_planes`): routes through `zenpixels-convert`'s
-  `ConvertPlan` and SIMD `PixelScanExt` with strict IQA ingress checks (zero-copy
-  when already matching, explicit `Option<DiffuseWhite>` for HDR, and
-  scratch-reusing 3-plane linear BT.709 `f32` unpacking for planar metrics).
-
-### Custom ICC / CMYK inputs via `zenpixels-convert`
-
-For ICC-tagged `RGBA16` or CMYK inputs, refuse
-unknown/untagged color spaces explicitly and convert via
-[`zenpixels-convert`](https://github.com/imazen/zenpixels/blob/main/zenpixels-convert/README.md)
-with the pure-Rust `cms-lcms` backend first (full compiling sample in
-[`examples/zenpsy-examples/examples/cms_convert.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/cms_convert.rs)):
-
-```toml
-[dependencies]
-zenpsy-api = "0.1"
-zenpixels-convert = { version = "0.6", features = ["cms-lcms"] }
-```
-
-```rust,ignore
-use std::error::Error;
-use zenpixels_convert::{
-    AlphaMode, AlphaPolicy, Color, ColorServices, ColorSpace, ConvertExt, ConvertPolicy, Lcms,
-    PixelBuf, PixelView, Primaries, Transfer, formats,
-};
-use zenpsy_api::{EvalOpts, FrameView, score};
-
-fn to_linear_bt709(
-    view: &PixelView<'_>,
-    cms: &ConvertPolicy,
-    matte: &ConvertPolicy,
-) -> Result<PixelBuf, Box<dyn Error>> {
-    match view.format().color() {
-        ColorSpace::Untagged { .. } | ColorSpace::Cmyk { icc: None, .. } => {
-            return Err("refusing untagged frame or CMYK without ICC".into());
-        }
-        ColorSpace::Rgb { primaries, transfer, .. }
-            if matches!(primaries, Primaries::Unknown) || matches!(transfer, Transfer::Unknown) =>
-        {
-            return Err("refusing RGB frame with unknown primaries or transfer".into());
-        }
-        ColorSpace::RgbCustom { transfer, .. } | ColorSpace::Gray { transfer, .. }
-            if matches!(transfer, Transfer::Unknown) =>
-        {
-            return Err("refusing frame with unknown transfer".into());
-        }
-        _ => {}
-    }
-    if view.format().color().alpha() != AlphaMode::None {
-        let rgba = view.convert_to(&formats::RGBAF32_LINEAR, cms)?;
-        Ok(rgba.convert_to(&formats::RGBF32_LINEAR, matte)?)
-    } else {
-        Ok(view.convert_to(&formats::RGBF32_LINEAR, cms)?)
-    }
-}
-
-let services = ColorServices::with_cms_binding(Lcms::binding());
-let cms = ConvertPolicy::working_linear().with_color_services(&services).with_icc_substitution(false);
-let matte = ConvertPolicy::working_linear().with_alpha(AlphaPolicy::CompositeOnto(Color::BLACK));
-let ref_lin = to_linear_bt709(&ref_buf.as_view(), &cms, &matte)?;
-let dist_lin = to_linear_bt709(&dist_buf.as_view(), &cms, &matte)?;
-let eval = score(&mut metric, &FrameView::from(ref_lin.as_view()), &FrameView::from(dist_lin.as_view()), EvalOpts::new())?;
-```
+- **Built-in optional normalizers (`features = ["alpha", "convert"]`):**
+  - `zenpsy_api::alpha` (`MattePattern`, `NormalizedFrame`, `normalize`): composites alpha-bearing SDR frames onto a deterministic linear-light wave/noise pattern (zero-copy on opaque frames).
+  - `zenpsy_api::convert` (`ConvertedFrame`, `LinearPlanes`, `to_srgb8`, `to_linear_bt709`, `to_linear_bt709_planes`): converts tagged Display P3, BT.2020, YCbCr planar, or HDR PQ/HLG (with explicit `Option<DiffuseWhite>`) into BT.709 sRGB or linear BT.709 `f32` via `zenpixels-convert`.
+- **ICC / CMYK inputs:** refuse untagged or unknown-transfer frames and convert explicitly via [`zenpixels-convert`](https://github.com/imazen/zenpixels/blob/main/zenpixels-convert/README.md) with `cms-lcms` first (full compiling sample: [`examples/zenpsy-examples/examples/cms_convert.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/cms_convert.rs)).
 
 ## Three things worth knowing up front
 
-1. **Always call the checked functions, not raw trait methods.**
-   Call `score`, `prepare_reference`, `score_image`, and methods on
-   `PreparedReference` / `PreparedPatchSession`. They check image dimensions,
-   unapplied rotations, pixel caps, cancellation, and returned outputs for you.
-   (`Metric::evaluate` and `PrepareReference::warm_reference` are the raw hooks
-   that metric crates implement.)
-2. **Every metric keeps its own scale; `Score::loss()` gives a consistent direction.**
-   Higher is better for metrics like SSIMULACRA2 and Zensim; lower is better for
-   Butteraugli and MSE. `score.value` always keeps the metric's original units.
-   `score.loss()` converts a score into a non-negative, lower-is-better distance
-   from the metric's `perfect` value (`0.0` = perfect, **not** `[0, 1]` and
-   **not** comparable across different metrics; `None` when no finite perfect
-   value exists, e.g. PSNR).
-3. **No silent color conversions or auto-rotation, and typed errors.**
-   `FrameView` preserves exact pixel layout (`PixelView` for interleaved RGB,
-   `PlanarView` for separate channel planes), row strides, and color space.
-   Unsupported formats or pending EXIF rotations fail with `whereat::At<MetricError>`
-   — branch on `err.error().kind()` or `zenpsy_api::is_stopped(&err)`.
+1. **Always call the checked functions, not raw trait methods.** Call `score`, `prepare_reference`, `score_image`, and methods on `PreparedReference` / `PreparedPatchSession`. They check dimensions, pending rotations, pixel caps, cancellation, and returned outputs.
+2. **Every metric keeps its own scale; `Score::loss()` gives a consistent direction.** `score.value` keeps the metric's original units; `score.loss()` converts it into a non-negative, lower-is-better distance from `perfect` (`0.0` = identical, not `[0, 1]`, not comparable across different metrics, `None` when no finite perfect exists such as PSNR).
+3. **No silent conversions or auto-rotation, and typed errors.** `FrameView` preserves exact pixel layout, row strides, and color space. Failures return `whereat::At<MetricError>` — branch on `err.error().kind()` or `zenpsy_api::is_stopped(&err)`.
+
+## Encoder block loops: choosing the best patch
+
+When an encoder edits one rectangular block inside a full frame, `PreparedReference::prepare_patch_session` updates the metric incrementally instead of rescoring the whole image. Use `try_patch` when comparing **one** alternative against the current pixels; use `StagedPatchSession` (via `session.as_staged_mut()`) when comparing **two or more** alternatives so the winner is saved in session scratch and committed without a second evaluation:
+
+```rust,ignore
+use zenpsy_api::zenpixels::PixelRect;
+use zenpsy_api::{
+    ErrorKind, EvalOpts, EvaluationRef, FrameView, MetricError, MetricResult,
+    PatchSession, PreparedPatchSession, StageDecision, fail,
+};
+
+/// Compare `candidates` against the current pixels for `block` and commit the cheapest.
+/// Returns `None` if the current pixels were already cheapest.
+fn choose_patch<S: PatchSession>(
+    session: &mut PreparedPatchSession<S>,
+    block: PixelRect,
+    candidates: &[(FrameView<'_>, f64)], // (block pixels, bit cost)
+    current_bits: f64,
+    lambda: f64,
+    opts: EvalOpts<'_>,
+) -> MetricResult<Option<usize>> {
+    // `rdo_score()` avoids maximum-pooled scores whose gradient is flat on non-worst blocks.
+    let cost = |eval: &EvaluationRef<'_>, bits: f64| match eval.rdo_score().and_then(|s| s.loss()) {
+        Some(loss) => Ok(loss + lambda * bits),
+        None => fail(MetricError::new(ErrorKind::UnsupportedRequest)),
+    };
+    let mut best_cost = f64::INFINITY;
+    let mut winner = None;
+    session.with_current(&mut |eval| { // the current pixels compete too
+        best_cost = cost(eval, current_bits)?;
+        Ok(())
+    })?;
+
+    if let Some(staged) = session.as_staged_mut() {
+        staged.discard_staged(); // clear any leftover winner from an earlier block
+        for (i, (patch, bits)) in candidates.iter().enumerate() {
+            staged.stage_patch(block, patch, opts, &mut |eval| {
+                let c = cost(eval, *bits)?;
+                if c < best_cost {
+                    best_cost = c;
+                    winner = Some(i);
+                    Ok(StageDecision::KeepAsBest) // callback decides; session does not compare
+                } else {
+                    Ok(StageDecision::Discard)
+                }
+            })?;
+        }
+        if winner.is_some() {
+            staged.commit_staged()?; // applies the saved winner without re-evaluating it
+        }
+    } else {
+        for (i, (patch, bits)) in candidates.iter().enumerate() {
+            session.with_probe_patch(block, patch, opts, &mut |eval| {
+                let c = cost(eval, *bits)?;
+                if c < best_cost { best_cost = c; winner = Some(i); }
+                Ok(())
+            })?;
+        }
+        if let Some(i) = winner {
+            session.with_apply_patch(block, &candidates[i].0, opts, &mut |_| Ok(()))?;
+        }
+    }
+    Ok(winner)
+}
+```
 
 ## Implementing a metric
 
-You only have to implement `Metric::id`, `Metric::evaluate`, and
-`Evaluation::scores`. Optional metadata methods (`score_specs`, `map_specs`,
-`min_size`) help callers inspect your metric before running it.
-
-Here is a complete, conformance-passing RGB8 mean-absolute-difference metric:
+Implement `Metric::id`, `Metric::evaluate`, and `Evaluation::scores` (plus optional metadata like `score_specs`, `map_specs`, `min_size`, `preferred_input_format`):
 
 ```rust,ignore
 use zenpsy_api::zenpixels::formats;
@@ -273,65 +225,41 @@ impl Metric for MeanAbsDiff {
 }
 ```
 
-- Enable the optional `implementer-helpers` feature if you want ready-made RGB
-  validation/extraction (`helpers::validate_rgb`, `helpers::extract_rgb`),
-  map-request checks (`helpers::validate_map_request`), and a checked result
-  container (`helpers::Assessment`).
-- Test your metric automatically with
-  [`zenpsy-testkit`](https://github.com/imazen/zenpsy/blob/main/zenpsy-testkit/README.md).
+Enable the optional `implementer-helpers` feature for ready-made RGB validation (`helpers::validate_rgb`, `helpers::extract_rgb`), map checks, and `helpers::Assessment`. Test your metric with [`zenpsy-testkit`](https://github.com/imazen/zenpsy/blob/main/zenpsy-testkit/README.md).
 
 ## More capabilities
 
 | Need | Where to look |
 |---|---|
-| Score candidates in parallel across threads | `prepared.score_shared(&candidate, opts)` (requires `P: Sync` and a metric that overrides `WarmReference::evaluate_shared`) |
-| Store different metric types in one `Vec` / `Box<dyn ...>` | `Erased::new(metric)` with `DynMetric` or `DynPrepareReference` (opt into `.enable_sync()`, `.enable_region()`, `.enable_patch()`) |
-| Single-image (no-reference) metrics | `zenpsy_api::score_image(&mut metric, &image, opts)` or wrap in `PairedNoReference` for pair callers |
-| Per-pixel error heatmaps & map-only RDO | `EvalOpts::new().with_native_map()`, `.with_map("key")`, `.with_maps(&[...])` (`MapRequest::NamedSet`), or map-only `.with_map_only` / `.with_maps_only` / `.with_skip_scores(true)` (standard keys: `DIAGNOSTIC_DETAIL_LOSS_KEY`, `DIAGNOSTIC_ARTIFACT_KEY`, `DIAGNOSTIC_MASKING_KEY`) |
-| Spatial map normalization & tile pooling | Tag `ScoreSpec` with `ScoreScale` (`Psychophysical` vs `LinearEnergy`), `MapNormalization` (`Density` vs `AdditiveShare`), and `SpatialPooling` (`Mean` / `Lp` / `Max`); call `Evaluation::linear_energy_score()`, `PreparedReference::{score_specs, map_specs}`, and `MapView::visit_rect_densities` / `mean_rect_density` / `max_rect_density` |
-| Visual cues & salience DI | `zenpsy_api::cues` (`CueModel`, `PrepareCueModel`, `PrecomputedCues`, `CueView`, `SemanticRegion`, `analyze_cues`) + `MapView::cue_weighted_mean_rect_density` (see [`docs/zenpsy-cues-and-pytorch-bridge.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-cues-and-pytorch-bridge.md)) |
-| Lightweight RGB metric adapter | `SimpleRgbMetric` + `SimpleRgbAdapter` (wrap a minimal RGB8/RGBF32 scorer as a full `Metric + PrepareReference`) |
-| `FrameView` ↔ `zenpixels` signal interop | `FrameView::as_signal()` and `From<FrameView> for ImageSignalView` (for direct `zenpixels-convert::ConvertPlan` use) |
-| Cancellation, timeouts, or pixel/thread caps | `EvalOpts::new().with_pulse(pulse)` (using `how_far::Pulse`), `.with_max_pixels(n)`, `.with_max_threads(n)` |
-| Pre-allocation RAM/VRAM/time planning | `plan_score`, `plan_prepare`, `PreparedReference::plan_score` / `plan_region` / `plan_patch_session`, `ResourcePlan::combine_warm`, `at_cores` (see [`docs/zenpsy-resource-planning.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-resource-planning.md)) |
-| Encoder block-level optimization loops | `PreparedReference::prepare_region` (independent local tiles) or `PreparedReference::prepare_patch_session` (`probe_patch`, `apply_patch`, `try_patch` for full-frame incremental updates across patch borders) |
+| Score via `&self` (while a session is open, or across threads when `P: Sync`) | `prepared.score_shared(&candidate, opts)` / `with_evaluation_shared` (optional: default returns `UnsupportedRequest`; probe before opening a session) |
+| Store different metric types behind `dyn` | `Erased::new(metric)` with `DynMetric` / `DynPrepareReference` (`.enable_sync()`, `.enable_region()`, `.enable_patch()`; `DynPrepareReference::supports_patch_sessions` reports wrapper opt-in while `DynWarmReference::supports_patch_sessions` checks the active profile) |
+| Single-image (no-reference) metrics | `zenpsy_api::score_image(&mut metric, &image, opts)` or `PairedNoReference` |
+| Per-pixel error heatmaps & map-only loops | `EvalOpts::with_native_map()`, `with_map("key")`, `with_maps(&[...])`, `with_map_only` / `with_skip_scores(true)` (`DIAGNOSTIC_DETAIL_LOSS_KEY`, `DIAGNOSTIC_ARTIFACT_KEY`, `DIAGNOSTIC_MASKING_KEY`) |
+| Spatial map normalization & RDO score selection | Tag `ScoreSpec` with `ScoreScale` (`Psychophysical` vs `LinearEnergy`), `MapNormalization` (`Density` vs `AdditiveShare`), and `SpatialPooling` (`Mean` / `Lp` / `Max`); call `Evaluation::rdo_score()`, `linear_energy_score()`, and `MapView::visit_rect_densities` |
+| Advisory input layout hint (8-bit SDR BT.709) | `Metric::preferred_input_format()` (`InputFormatPreference::{Unspecified, SrgbU8Packed, LinearRgbF32Planar, LinearRgbF32Packed}`) — speed hint only; ignore for >8-bit, HDR, wide-gamut, gray, or alpha and convert explicitly with `zenpsy_api::convert` / `zenpsy_api::alpha` if rejected |
+| Visual cues & salience DI | `zenpsy_api::cues` (`CueModel`, `PrepareCueModel`, `PrecomputedCues`, `analyze_cues`) + `MapView::cue_weighted_mean_rect_density` ([`docs/zenpsy-cues-and-pytorch-bridge.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-cues-and-pytorch-bridge.md)) |
+| Cancellation, timeouts, pixel & thread caps | `EvalOpts::with_pulse(pulse)` (`how_far::Pulse`), `with_max_pixels(n)`, `with_max_threads(n)` (every metric must accept `n = 1` by running serially) |
+| Pre-allocation RAM/VRAM/time planning | `plan_score`, `plan_prepare`, `PreparedReference::plan_score` / `plan_region` / `plan_patch_session`, `ResourcePlan::combined_prepare_and_eval_host` ([`docs/zenpsy-resource-planning.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-resource-planning.md)) |
+| Tile & incremental block sessions | `PreparedReference::prepare_region` (`region_alignment_pixels` enforced with `InvalidInput`) and `prepare_patch_session` (`supports_patch_session`, `patch_halo_pixels` influence radius, advisory `patch_alignment_pixels`, `try_patch` for one alternative, `StagedPatchSession` for two or more) |
 
-## Designing & Using Spatial Maps in Encoders
-
-Metrics own **perceptual measurement and geometry**: emit both your human-calibrated
-headline scalar (`ScoreScale::Psychophysical`) and any pre-compression linear energy
-(`ScoreScale::LinearEnergy`) from the same pass, declare whether spatial maps are
-intensive densities (`MapNormalization::Density`, `O(1)` per pixel) or extensive Euler
-attribution shares (`MapNormalization::AdditiveShare`, `Σ cell == energy`), keep native
-`MapGrid` cell placement verbatim, accumulate `PatchSession` totals in `f64`, and validate
-with `zenpsy_testkit::check_map_semantics`.
-
-Codecs own **rate-distortion adaptation**: degree-1 power-law calibration, AM-GM block
-equilibrium, codec-specific distance-to-target tables `T(d)`, stream-faithful in-loop
-reconstruction, and heterogeneous cross-metric veto policies. See
-[`docs/zenpsy-map-and-codec-contract.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-map-and-codec-contract.md)
-for the complete contract and a six-role JPEG XL VarDCT case study.
+See [`docs/zenpsy-map-and-codec-contract.md`](https://github.com/imazen/zenpsy/blob/main/docs/zenpsy-map-and-codec-contract.md) for the full metric-vs-codec contract (including `Density` vs `AdditiveShare`, multi-scale halos, and a JPEG XL VarDCT case study).
 
 ## Features
 
-- `std` (default off): enables `zenpixels/std` (and `std` on optional `zenpixels-convert`/`archmage`/`magetypes` when enabled).
-- `implementer-helpers` (default off): exposes `zenpsy_api::helpers` (`validate_rgb`, `extract_rgb`, `validate_map_request`, `Assessment`, `Assessment::from_maps`, `MapData`) for metric authors.
-- `alpha` (default off): exposes `zenpsy_api::alpha` (`MattePattern`, `NormalizedFrame`, `normalize`) for deterministic linear-light alpha compositing over `zenpixels-convert` + SIMD (`archmage`/`magetypes`).
-- `convert` (default off): exposes `zenpsy_api::convert` (`ConvertedFrame`, `LinearPlanes`, `to_srgb8`, `to_linear_bt709`, `to_linear_bt709_planes`) backed by `zenpixels-convert`'s `ConvertPlan` and `PixelScanExt`.
+- `std` (default off): enables `zenpixels/std` (and `std` on optional `zenpixels-convert`/`archmage`/`magetypes`).
+- `implementer-helpers` (default off): exposes `zenpsy_api::helpers` (`validate_rgb`, `extract_rgb`, `validate_map_request`, `Assessment`, `MapData`).
+- `alpha` (default off): exposes `zenpsy_api::alpha` (`MattePattern`, `NormalizedFrame`, `normalize`).
+- `convert` (default off): exposes `zenpsy_api::convert` (`ConvertedFrame`, `LinearPlanes`, `to_srgb8`, `to_linear_bt709`, `to_linear_bt709_planes`).
 
-## Status
+## Status & Production Supply Chain
 
-`zenpsy-api` is at `0.1.2` with an evolving API. It lives in the
-[`zenpsy`](https://github.com/imazen/zenpsy) repository and covers
-still-image quality metrics and visual-importance cues over `zenpixels 0.6`.
-Full color conversion and CMS backends live in [`zenpixels-convert`](https://github.com/imazen/zenpixels/blob/main/zenpixels-convert/README.md);
-video/temporal metrics are out of scope for 0.1.
-
-### Production Supply Chain
-
-Non-dev `[dependencies]` (`#![forbid(unsafe_code)]`, `no_std + alloc`):
+`zenpsy-api` is at `0.1.3` with an evolving API covering still-image quality metrics and visual cues over `zenpixels 0.6` (video/temporal metrics are out of scope for 0.1). Non-dev `[dependencies]` (Pure safe-Rust, `no_std + alloc`):
 - **Default features (4 Imazen direct deps):** `zenpixels`, `enough`, `how-far`, `whereat` (plus transitive `bytemuck` and compile-time `bytemuck_derive`).
-- **Optional `alpha` / `convert` features:** Imazen `zenpixels-convert`, `archmage`, `magetypes`, `magemath`, `linear-srgb`, `garb`; audited external `bytemuck`, `libm`, `safe_unaligned_simd`, `cfg-if` (plus compile-time proc-macro deps).
+- **Optional `alpha` / `convert` features:** Imazen `zenpixels-convert`, `archmage`, `magetypes`, `magemath`, `linear-srgb`, `garb`; audited external `bytemuck`, `libm`, `safe_unaligned_simd`, `cfg-if`.
+
+## AI-Generated Code Notice
+
+Developed with AI coding assistance. Not all code has been manually line-reviewed; review critical paths before production use.
 
 ## License & Support
 

@@ -11,21 +11,21 @@
 #   pub modules                                 5
 #   pub types (struct/enum/trait/alias)        18
 #   pub consts/statics                          2
-#   free functions                             46
-#   inherent methods                           30
+#   free functions                             48
+#   inherent methods                           31
 #   struct fields                              54
 #   enum variants                               7
 #   trait roster entries (type × trait)        43
 #   auto-trait-complete types                  16
 #
 # per-module pub lines:
-#   (root)                           40
+#   (root)                           43
 #   calibration                      73
 #   fixtures                         29
 #   pulse                            15
 #   resource                          5
 
-## items (157 lines)
+## items (160 lines)
 
 pub mod zenpsy_testkit
 pub mod calibration
@@ -163,6 +163,7 @@ pub fn MetricProfile::with_primary_map(self, core::option::Option<&'static str>)
 pub fn MetricProfile::with_regions(self, alloc::vec::Vec<zenpixels::layout::PixelRect>) -> Self
 pub fn MetricProfile::with_sample_size(self, (u32, u32)) -> Self
 pub fn MetricProfile::with_scalar_keys(self, &'static [&'static str]) -> Self
+pub fn MetricProfile::with_supports_patch_session(self, bool) -> Self
 pub fn assert_conformance(Conformance)
 pub fn check_cue_model<M: zenpsy_api::cues::CueModel>(&mut M) -> Conformance
 pub fn check_erased_resource_plan(&dyn zenpsy_api::erased::DynPrepareReference, &MetricProfile) -> Conformance [also: resource]
@@ -170,6 +171,7 @@ pub fn check_identity_and_scores<M: zenpsy_api::metric::Metric>(&mut M, &MetricP
 pub fn check_input_admission<M: zenpsy_api::metric::Metric>(&mut M, &MetricProfile) -> Conformance
 pub fn check_map_semantics<M: zenpsy_api::metric::Metric>(&mut M, &MetricProfile) -> Conformance
 pub fn check_maps_and_score_only<M: zenpsy_api::metric::Metric>(&mut M, &MetricProfile) -> Conformance
+pub fn check_max_threads_one<M: zenpsy_api::metric::Metric>(&mut M, &MetricProfile) -> Conformance
 pub fn check_metric<M: zenpsy_api::metric::Metric>(&mut M, &MetricProfile) -> Conformance
 pub fn check_no_reference<M: zenpsy_api::no_reference::NoReferenceMetric>(&mut M, &MetricProfile) -> Conformance
 pub fn check_patch_resource_plan<M>(&M, &MetricProfile) -> Conformance where M: zenpsy_api::metric::PrepareReference, <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::patch::PreparePatchSession [also: resource]
@@ -183,6 +185,7 @@ pub fn check_prepared_resource_plan<M: zenpsy_api::metric::PrepareReference>(&M,
 pub fn check_region_resource_plan<M>(&M, &MetricProfile) -> Conformance where M: zenpsy_api::metric::PrepareReference, <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::metric::PrepareRegion [also: resource]
 pub fn check_regions<M: zenpsy_api::metric::PrepareReference>(&M, &MetricProfile) -> Conformance where <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::metric::PrepareRegion + core::marker::Sync
 pub fn check_resource_plan<M: zenpsy_api::metric::Metric>(&M, &MetricProfile) -> Conformance [also: resource]
+pub fn check_staged_patch_session<M>(&M, &MetricProfile, f64) -> Conformance where M: zenpsy_api::metric::PrepareReference, <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::patch::PreparePatchSession, for<'a> <<M as zenpsy_api::metric::PrepareReference>::Prepared as zenpsy_api::patch::PreparePatchSession>::Session: zenpsy_api::patch::StagedPatchSession
 pub type Conformance = core::result::Result<(), Failure>
 
 ## trait impls (16 types)
