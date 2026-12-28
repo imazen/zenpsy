@@ -21,7 +21,7 @@ zenpixels.workspace = true
 bytemuck = { workspace = true, optional = true }
 whereat.workspace = true
 how-far.workspace = true
-zenpixels-convert = { version = "0.6.1", default-features = false, features = ["std"] }
+zenpixels-convert = { version = "0.6.1", default-features = false, features = ["std", "hdr-transfers"] }
 zenhash = { version = "0.1.0", default-features = false, features = ["xxh3", "std"], optional = true }
 ureq = { version = "3.6", default-features = false, features = ["rustls"], optional = true }
 imij = { workspace = true, optional = true }

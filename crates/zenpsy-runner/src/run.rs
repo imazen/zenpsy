@@ -1,13 +1,13 @@
 use crate::{
     Backend, Plan, Runner,
     api::*,
-    plan::{exhausted, resource},
+    plan::{exhausted, is_hdr_spec, resource},
 };
 use how_far::{Pulse, StopOnly};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use whereat::prelude::*;
-use zenpixels::PixelBuf;
-use zenpixels_convert::{ConvertError, ConvertPolicy, PeakSource, PixelPlan};
+use zenpixels::{Color, DiffuseWhite, HlgRendering, PixelBuf};
+use zenpixels_convert::{AlphaPolicy, ConvertError, ConvertPolicy, PeakSource, PixelPlan};
 
 /// Lazy loaders can return either borrowed views or owned frames.
 pub trait Frame {
@@ -27,71 +27,101 @@ impl Frame for FrameView<'_> {
 fn convert(
     src: &FrameView<'_>,
     target: &FrameSpec,
+    hdr_diffuse_white: Option<DiffuseWhite>,
     pulse: &dyn Pulse,
 ) -> MetricResult<Option<PixelBuf>> {
     if src.size() != target.size() {
         return fail(MetricError::new(ErrorKind::DimensionMismatch));
     }
     let spec = FrameSpec::from_frame(src);
-    if spec.layout() == target.layout() {
+    if spec.layout() == target.layout() && spec.has_hdr() == target.has_hdr() {
         return Ok(None);
     }
     let (FrameView::Packed(v), FrameLayoutSpec::Packed(fmt)) = (src, target.layout()) else {
         return fail(MetricError::new(ErrorKind::UnsupportedInput));
     };
-    if spec.orientation() != zenpixels::Orientation::Identity || spec.has_hdr() {
+    if spec.orientation() != zenpixels::Orientation::Identity {
         return fail(MetricError::new(ErrorKind::UnsupportedInput));
     }
-    PixelPlan::convert_with_pulse(
-        v,
-        fmt,
-        &ConvertPolicy::canvas_render(),
-        PeakSource::Measured,
-        Some(pulse),
-    )
-    .map(Some)
-    .map_err(|e| {
-        let kind = match e.error() {
-            ConvertError::Cancelled(r) => ErrorKind::Stopped(*r),
-            ConvertError::AllocationFailed => ErrorKind::Resource,
-            _ => ErrorKind::UnsupportedInput,
-        };
-        MetricError::from_located(kind, e)
-    })
+    let src_hdr = is_hdr_spec(&spec);
+    let same_color = v.format().color() == fmt.color();
+    let policy = if same_color && fmt.layout().sample().is_float() {
+        ConvertPolicy::lossless()
+    } else if fmt.layout().sample().is_float() {
+        let mut pol =
+            ConvertPolicy::working_linear().with_alpha(AlphaPolicy::CompositeOnto(Color::BLACK));
+        if src_hdr {
+            let Some(dw) = hdr_diffuse_white else {
+                return fail(MetricError::new(ErrorKind::UnsupportedInput));
+            };
+            pol = pol
+                .with_diffuse_white(dw)
+                .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
+        }
+        pol
+    } else {
+        if src_hdr {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        }
+        ConvertPolicy::canvas_render()
+    };
+    let mut buf = PixelPlan::convert_with_pulse(v, fmt, &policy, PeakSource::Measured, Some(pulse))
+        .map_err(|e| {
+            let kind = match e.error() {
+                ConvertError::Cancelled(r) => ErrorKind::Stopped(*r),
+                ConvertError::AllocationFailed => ErrorKind::Resource,
+                _ => ErrorKind::UnsupportedInput,
+            };
+            MetricError::from_located(kind, e)
+        })?;
+    if target.has_hdr() && !src.hdr().is_empty() {
+        buf = buf.with_hdr(src.hdr());
+    }
+    Ok(Some(buf))
 }
 
 /// Keep the native view and at most one buffer for each admitted conversion.
-/// Derive bytes from the composited linear frame when both are requested.
+/// Derive sRGB8 bytes from the composited linear frame when both are requested.
 struct Fanout<'a> {
     raw: FrameView<'a>,
-    converted: Vec<PixelBuf>,
+    converted: Vec<(FrameSpec, PixelBuf)>,
 }
 impl<'a> Fanout<'a> {
-    fn new(raw: FrameView<'a>, targets: &[FrameSpec], pulse: &dyn Pulse) -> MetricResult<Self> {
-        let mut converted = Vec::<PixelBuf>::new();
+    fn new(
+        raw: FrameView<'a>,
+        targets: &[FrameSpec],
+        hdr_diffuse_white: Option<DiffuseWhite>,
+        pulse: &dyn Pulse,
+    ) -> MetricResult<Self> {
+        let mut converted = Vec::<(FrameSpec, PixelBuf)>::new();
         let spec = FrameSpec::from_frame(&raw);
         if targets[0].size() != raw.size() {
             return fail(MetricError::new(ErrorKind::DimensionMismatch));
         }
-        for linear in [true, false] {
+        for want_float in [true, false] {
             for target in targets {
-                if spec.layout() == target.layout() {
+                if spec.layout() == target.layout() && spec.has_hdr() == target.has_hdr() {
                     continue;
                 }
                 let FrameLayoutSpec::Packed(fmt) = target.layout() else {
                     return fail(MetricError::new(ErrorKind::UnsupportedInput));
                 };
-                if (fmt == &zenpixels::formats::RGBF32_LINEAR) != linear
-                    || converted.iter().any(|b| b.format() == fmt)
+                if fmt.layout().sample().is_float() != want_float
+                    || converted.iter().any(|(s, _)| s == target)
                 {
                     continue;
                 }
-                let src = converted
-                    .first()
-                    .map(Frame::view)
-                    .unwrap_or_else(|| raw.clone());
-                if let Some(buf) = convert(&src, target, pulse)? {
-                    converted.push(buf)
+                let src = if !want_float {
+                    converted
+                        .iter()
+                        .find(|(_, b)| b.format() == &zenpixels::formats::RGBF32_LINEAR)
+                        .map(|(_, b)| b.view())
+                        .unwrap_or_else(|| raw.clone())
+                } else {
+                    raw.clone()
+                };
+                if let Some(buf) = convert(&src, target, hdr_diffuse_white, pulse)? {
+                    converted.push((target.clone(), buf));
                 }
             }
         }
@@ -100,8 +130,8 @@ impl<'a> Fanout<'a> {
     fn get(&self, target: &FrameSpec) -> FrameView<'_> {
         self.converted
             .iter()
-            .find(|b| matches!(target.layout(),FrameLayoutSpec::Packed(f) if f==b.format()))
-            .map(Frame::view)
+            .find(|(s, _)| s == target)
+            .map(|(_, b)| b.view())
             .unwrap_or_else(|| self.raw.clone())
     }
 }
@@ -143,7 +173,8 @@ impl Runner<'_> {
             EvalOpts::new().with_pulse(&stop).checkpoint()?;
             let mut plan = self.select(&spec, count, &start)?;
             let targets = plan.specs.clone();
-            let refs = Fanout::new(reference.clone(), &targets, &stop)?;
+            let hdr_white = self.hdr_diffuse_white;
+            let refs = Fanout::new(reference.clone(), &targets, hdr_white, &stop)?;
             let mut opts = EvalOpts::new()
                 .with_pulse(&stop)
                 .with_max_threads(plan.threads);
@@ -162,8 +193,8 @@ impl Runner<'_> {
                 }
                 opts.checkpoint().map_err(|e| (metrics, e))?;
                 let input = load(index).map_err(|e| (metrics, e))?;
-                let frames =
-                    Fanout::new(input.view(), &targets, &stop).map_err(|e| (metrics, e))?;
+                let frames = Fanout::new(input.view(), &targets, hdr_white, &stop)
+                    .map_err(|e| (metrics, e))?;
                 for (i, target) in targets.iter().enumerate().skip(first) {
                     let candidate = frames.get(target);
                     opts.checkpoint().map_err(|e| (metrics, e))?;

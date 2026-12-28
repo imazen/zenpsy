@@ -36,15 +36,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "beb9e990c0a33699f1984d85a6abead615ccc72dd8130bf3e15dcabe2ca149c9"
 
 [[package]]
-name = "almost-enough"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a21c2c51df646d0b968287162262608d29a13571cda4e314976c9ff49e99080"
-dependencies = [
- "enough",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -415,7 +406,7 @@ dependencies = [
  "magetypes",
  "num-traits",
  "thiserror 2.0.21",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpsy-api",
 ]
 
@@ -572,8 +563,8 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "imij"
-version = "0.0.1"
-source = "git+https://github.com/imazen/imi?rev=baa77153184eb1430cdba15856412a6f42d7eddb#baa77153184eb1430cdba15856412a6f42d7eddb"
+version = "0.1.0"
+source = "git+https://github.com/imazen/imi?rev=cd2d63381419eadcd26f8f79e7b75233b9be8117#cd2d63381419eadcd26f8f79e7b75233b9be8117"
 dependencies = [
  "archmage",
  "bytemuck",
@@ -582,21 +573,23 @@ dependencies = [
  "magetypes",
  "misa77",
  "num-traits",
- "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=119f31336e3d9a32aa7d78290cfc17035b78f050)",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e)",
- "zenpixels 0.3.1",
+ "whereat",
+ "zencodec",
+ "zenhash",
+ "zenmeta",
+ "zenpixels",
  "zenzstd",
 ]
 
 [[package]]
 name = "imij-set"
-version = "0.0.1"
-source = "git+https://github.com/imazen/imi?rev=baa77153184eb1430cdba15856412a6f42d7eddb#baa77153184eb1430cdba15856412a6f42d7eddb"
+version = "0.1.0"
+source = "git+https://github.com/imazen/imi?rev=cd2d63381419eadcd26f8f79e7b75233b9be8117#cd2d63381419eadcd26f8f79e7b75233b9be8117"
 dependencies = [
  "how-far",
  "imij",
  "whereat",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e)",
+ "zenhash",
 ]
 
 [[package]]
@@ -1659,21 +1652,7 @@ dependencies = [
  "how-far",
  "spin",
  "whereat",
- "zenpixels 0.6.0",
-]
-
-[[package]]
-name = "zencodec"
-version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=119f31336e3d9a32aa7d78290cfc17035b78f050#119f31336e3d9a32aa7d78290cfc17035b78f050"
-dependencies = [
- "almost-enough",
- "enough",
- "how-far",
- "libm",
- "spin",
- "whereat",
- "zenpixels 0.3.1",
+ "zenpixels",
 ]
 
 [[package]]
@@ -1693,24 +1672,6 @@ name = "zenhash"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7bea930ffe448288370027407f7e996a9c478c7101b6b802f7c72bc5761b2902"
-dependencies = [
- "archmage",
- "whereat",
-]
-
-[[package]]
-name = "zenhash"
-version = "0.1.0"
-source = "git+https://github.com/imazen/zenhash?rev=98c385a4e54a#98c385a4e54a1d41870610e13a614295c538275c"
-dependencies = [
- "archmage",
- "whereat",
-]
-
-[[package]]
-name = "zenhash"
-version = "0.1.0"
-source = "git+https://github.com/imazen/zenhash?rev=ce2bbdf669b90513d30d8dd86ad764ee3de68c6e#ce2bbdf669b90513d30d8dd86ad764ee3de68c6e"
 dependencies = [
  "archmage",
  "whereat",
@@ -1737,9 +1698,9 @@ dependencies = [
  "thiserror 2.0.21",
  "tinyvec",
  "whereat",
- "zencodec 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zencodec",
  "zenmeta",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpixels-convert",
  "zenyuv 0.2.0",
 ]
@@ -1751,18 +1712,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f48f9eb3cc5b843c3fdb6186e3fb06b4f08f602c94a7d6d5d1fff0c971afe0f7"
 dependencies = [
  "roxmltree",
- "zencodec 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "zenpixels 0.6.0",
-]
-
-[[package]]
-name = "zenpixels"
-version = "0.3.1"
-source = "git+https://github.com/imazen/zenpixels?rev=3286169c7ef5b1e66ac841c3d8204eb54e390f8c#3286169c7ef5b1e66ac841c3d8204eb54e390f8c"
-dependencies = [
- "bytemuck",
- "whereat",
- "zenhash 0.1.0 (git+https://github.com/imazen/zenhash?rev=98c385a4e54a)",
+ "zencodec",
+ "zenpixels",
 ]
 
 [[package]]
@@ -1775,7 +1726,7 @@ dependencies = [
  "imgref",
  "rgb",
  "whereat",
- "zenhash 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenhash",
 ]
 
 [[package]]
@@ -1797,7 +1748,7 @@ dependencies = [
  "moxcms",
  "once_cell",
  "whereat",
- "zenpixels 0.6.0",
+ "zenpixels",
 ]
 
 [[package]]
@@ -1820,10 +1771,10 @@ dependencies = [
  "safe_unaligned_simd",
  "thiserror 2.0.21",
  "whereat",
- "zencodec 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zencodec",
  "zenflate",
  "zenmeta",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpixels-convert",
 ]
 
@@ -1851,7 +1802,7 @@ dependencies = [
  "magetypes",
  "whereat",
  "zenbench",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpixels-convert",
 ]
 
@@ -1870,9 +1821,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "whereat",
- "zencodec 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zencodec",
  "zenjpeg",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpng",
  "zenpsy-api",
  "zenpsy-runner",
@@ -1891,8 +1842,8 @@ dependencies = [
  "tempfile",
  "ureq",
  "whereat",
- "zenhash 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "zenpixels 0.6.0",
+ "zenhash",
+ "zenpixels",
  "zenpixels-convert",
  "zenpsy-api",
 ]
@@ -1906,7 +1857,7 @@ dependencies = [
  "how-far-along",
  "how-far-really",
  "whereat",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpsy-api",
 ]
 
@@ -1947,9 +1898,9 @@ dependencies = [
  "self_cell",
  "thiserror 2.0.21",
  "whereat",
- "zencodec 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zencodec",
  "zenmeta",
- "zenpixels 0.6.0",
+ "zenpixels",
  "zenpixels-convert",
  "zenyuv 0.1.3",
 ]
@@ -1983,9 +1934,9 @@ dependencies = [
 
 [[package]]
 name = "zenzstd"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e5deca4223732a3b7608fc56b3366ff86c395c113ae97f23691f3bfe99e41ae"
+checksum = "a9a1470a65fe83d3697824b4922b8755c8d9feb46388d4490a5c04b51349afe5"
 dependencies = [
  "archmage",
  "enough",

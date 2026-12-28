@@ -26,18 +26,16 @@ how-far = "0.1.0"
 zenpsy-api = { path = "zenpsy-api", version = "0.1.2", features = ["std"] }
 zenpixels = { version = "0.6.0", features = ["std"] }
 tempfile = "3"
-imij = { git = "https://github.com/imazen/imi", rev = "baa77153184eb1430cdba15856412a6f42d7eddb", default-features = false, features = ["std", "extended"] }
-imij-set = { git = "https://github.com/imazen/imi", rev = "baa77153184eb1430cdba15856412a6f42d7eddb" }
+imij = { git = "https://github.com/imazen/imi", rev = "cd2d63381419eadcd26f8f79e7b75233b9be8117", default-features = false, features = ["std", "extended"] }
+imij-set = { git = "https://github.com/imazen/imi", rev = "cd2d63381419eadcd26f8f79e7b75233b9be8117" }
 
 [profile.dev]
 debug = 0
 
 # Unify transitive crates.io `zenpsy-api` dependencies from metric crates
-# (`fast-ssim2`, `butteraugli`) with the local workspace crate, and supply
-# IMI's pinned zencodec with the unpublished 0.3 pixel line while zenpsy uses 0.6.
+# (`fast-ssim2`, `butteraugli`) with the local workspace crate.
 [patch.crates-io]
 zenpsy-api = { path = "zenpsy-api" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "3286169c7ef5b1e66ac841c3d8204eb54e390f8c" }
 
 [patch."https://github.com/imazen/how-far"]
 how-far = "0.1.0"

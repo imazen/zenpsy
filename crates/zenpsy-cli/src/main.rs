@@ -93,6 +93,21 @@ struct Args {
     map_dir: PathBuf,
     #[arg(long,value_parser=bytes,default_value="64MiB")]
     max_map_bytes: u64,
+    /// Butteraugli intensity target in nits (default 80 for SDR; use 203 for BT.2408 HDR)
+    #[arg(long)]
+    intensity_target: Option<f32>,
+    /// Explicit HDR diffuse-white anchor in nits (e.g. 203 for BT.2408) when linearizing PQ/HLG inputs
+    #[arg(long)]
+    hdr_diffuse_white: Option<f32>,
+    /// Zensim profile when `--metrics zensim` is enabled
+    #[arg(long, default_value = "a", value_parser = ["a", "b"])]
+    zensim_profile: String,
+    /// Explicit HDR transfer mode for `--metrics zensim`
+    #[arg(long, value_parser = ["pq", "hlg", "linear"])]
+    zensim_hdr: Option<String>,
+    /// Emit all declared scalar scores per metric (not only the primary score)
+    #[arg(long)]
+    all_scores: bool,
 }
 
 #[derive(Serialize)]
@@ -101,6 +116,8 @@ struct Row {
     candidate: String,
     metric: String,
     score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scores: Option<Vec<(String, f64)>>,
     map: Option<String>,
     host_bytes: u64,
     lanes: usize,
@@ -110,29 +127,61 @@ struct Row {
 
 fn runner(args: &Args, budget: ResourceBudget) -> Result<Runner<'static>> {
     let mut r = Runner::new(budget).with_maps(args.maps);
+    if let Some(nits) = args.hdr_diffuse_white {
+        let white = zenpixels::DiffuseWhite::new(nits)
+            .ok_or("--hdr-diffuse-white must be finite and positive")?;
+        r = r.with_hdr_diffuse_white(white);
+    }
     if args.metrics.is_empty() {
         return Err("no enabled metrics".into());
     }
     for name in &args.metrics {
-        r = r.with_metric(metric(name)?, vec![]);
+        r = r.with_metric(metric(name, args)?, vec![]);
     }
     Ok(r)
 }
 
-fn metric(name: &str) -> Result<Backend<'static>> {
+fn metric(name: &str, args: &Args) -> Result<Backend<'static>> {
     match name {
         #[cfg(feature = "fast-ssim2")]
         "fast-ssim2" | "ssimulacra2" => Ok(Backend::Warm(Box::new(zenpsy_api::Erased::new(
             fast_ssim2::zenpsy::Ssimulacra2,
         )))),
         #[cfg(feature = "butteraugli")]
-        "butteraugli" => Ok(Backend::Warm(Box::new(zenpsy_api::Erased::new(
-            butteraugli::ButteraugliMetric::new(),
-        )))),
+        "butteraugli" => {
+            let mut params = butteraugli::ButteraugliParams::new();
+            if let Some(nits) = args.intensity_target {
+                if !nits.is_finite() || nits <= 0.0 {
+                    return Err("--intensity-target must be finite and positive".into());
+                }
+                params = params.with_intensity_target(nits);
+            }
+            Ok(Backend::Warm(Box::new(zenpsy_api::Erased::new(
+                butteraugli::ButteraugliMetric::with_params(params),
+            ))))
+        }
         #[cfg(feature = "zensim")]
-        "zensim" => Ok(Backend::Warm(Box::new(zenpsy_api::Erased::new(
-            zensim::zenpsy::ZenpsyMetric::new(zensim::ZensimProfile::A),
-        )))),
+        "zensim" => {
+            let profile = if args.zensim_profile == "b" {
+                zensim::ZensimProfile::B
+            } else {
+                zensim::ZensimProfile::A
+            };
+            let mut m = zensim::zenpsy::ZenpsyMetric::new(profile);
+            if let Some(mode) = args.zensim_hdr.as_deref() {
+                let enc = match mode {
+                    "pq" => zensim::HdrEncoding::Pq { peak_nits: 1000.0 },
+                    "hlg" => zensim::HdrEncoding::Hlg {
+                        peak_nits: 1000.0,
+                        ambient_lux: 5.0,
+                    },
+                    "linear" => zensim::HdrEncoding::Linear,
+                    _ => unreachable!(),
+                };
+                m = m.with_hdr(enc);
+            }
+            Ok(Backend::Warm(Box::new(zenpsy_api::Erased::new(m))))
+        }
         _ => Err(format!("unknown or disabled metric {name}").into()),
     }
 }
@@ -195,6 +244,7 @@ fn execute(args: &Args) -> Result<Vec<Row>> {
                     candidate: c.label(),
                     metric: metric.clone(),
                     score: None,
+                    scores: None,
                     map: None,
                     host_bytes: plan.host_bytes(),
                     lanes: plan.lanes(),
@@ -218,6 +268,11 @@ fn execute(args: &Args) -> Result<Vec<Row>> {
                     .ok_or_else(|| at!(MetricError::new(ErrorKind::Internal)))?
                     .value,
             );
+            if args.all_scores {
+                let mut all = Vec::new();
+                out.visit_scores(|s| all.push((s.spec.key().to_owned(), s.value)));
+                row.scores = Some(all);
+            }
             if args.maps {
                 let map = out
                     .primary_map()

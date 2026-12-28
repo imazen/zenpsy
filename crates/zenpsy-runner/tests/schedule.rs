@@ -307,3 +307,216 @@ fn mutable_only_cache_is_reused_and_progress_is_counted_once() {
     assert_eq!(s.evaluated.load(SeqCst), 7);
     assert_eq!(pulse.0.load(SeqCst), 7);
 }
+
+struct InspectLinear {
+    saw_extended_p3: Arc<Mutex<bool>>,
+    saw_hdr_above_one: Arc<Mutex<bool>>,
+}
+impl Metric for InspectLinear {
+    type Output = Value;
+    fn id(&self) -> MetricId {
+        MetricId::new(
+            "inspect_linear",
+            Implementation::new("inspect_linear", "1", 1),
+        )
+    }
+    fn plan_resources(&self, q: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        if q.reference().has_hdr()
+            || !matches!(
+                q.reference().layout(),
+                FrameLayoutSpec::Packed(f) if f == &PixelFormat::RGBF32_LINEAR
+            )
+        {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        }
+        Ok(ResourcePlan::modeled(OperationKind::Evaluate).with_eval_scratch(mem(20)))
+    }
+    fn evaluate(
+        &mut self,
+        r: &FrameView<'_>,
+        _c: &FrameView<'_>,
+        _o: EvalOpts<'_>,
+    ) -> MetricResult<Value> {
+        let FrameView::Packed(p) = r else {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        };
+        assert_eq!(p.format(), &PixelFormat::RGBF32_LINEAR);
+        let row = p.row(0);
+        let r0 = f32::from_ne_bytes(row[0..4].try_into().unwrap());
+        let g0 = f32::from_ne_bytes(row[4..8].try_into().unwrap());
+        if r0 > 1.0 && g0 < 0.0 {
+            *self.saw_extended_p3.lock().unwrap() = true;
+        }
+        if r0 > 1.0 && g0 > 1.0 {
+            *self.saw_hdr_above_one.lock().unwrap() = true;
+        }
+        Ok(Value)
+    }
+}
+
+struct InspectNativePq {
+    accept_f32_only: bool,
+    saw_pq_with_hdr_meta: Arc<Mutex<bool>>,
+}
+impl Metric for InspectNativePq {
+    type Output = Value;
+    fn id(&self) -> MetricId {
+        MetricId::new("inspect_pq", Implementation::new("inspect_pq", "1", 1))
+    }
+    fn plan_resources(&self, q: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        let FrameLayoutSpec::Packed(fmt) = q.reference().layout() else {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        };
+        let layout_ok = if self.accept_f32_only {
+            fmt.layout() == zenpixels::SampleLayout::RGBF32
+        } else {
+            fmt.layout() == zenpixels::SampleLayout::RGB16
+        };
+        if !layout_ok || fmt.color().transfer() != Some(zenpixels::Transfer::Pq) {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        }
+        Ok(ResourcePlan::modeled(OperationKind::Evaluate).with_eval_scratch(mem(20)))
+    }
+    fn evaluate(
+        &mut self,
+        r: &FrameView<'_>,
+        _c: &FrameView<'_>,
+        _o: EvalOpts<'_>,
+    ) -> MetricResult<Value> {
+        let FrameView::Packed(p) = r else {
+            return fail(MetricError::new(ErrorKind::UnsupportedInput));
+        };
+        assert_eq!(p.format().color().transfer(), Some(zenpixels::Transfer::Pq));
+        if !r.hdr().is_empty() {
+            *self.saw_pq_with_hdr_meta.lock().unwrap() = true;
+        }
+        Ok(Value)
+    }
+}
+
+#[test]
+fn display_p3_preserves_unclamped_extended_linear_bt709() {
+    let p3_fmt = PixelFormat::new(
+        zenpixels::SampleLayout::RGB8,
+        zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::DisplayP3,
+            zenpixels::Transfer::Srgb,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::None,
+            None,
+        ),
+    )
+    .unwrap();
+    // Saturated Display P3 red maps to linear BT.709 R > 1.0 and G < 0.0.
+    let f = PixelBuf::from_bytes([255, 0, 0].repeat(64), 8, 8, p3_fmt).unwrap();
+    let saw_p3 = Arc::new(Mutex::new(false));
+    let saw_hdr = Arc::new(Mutex::new(false));
+    let metric = Backend::Cold(Box::new(Erased::new(InspectLinear {
+        saw_extended_p3: saw_p3.clone(),
+        saw_hdr_above_one: saw_hdr,
+    })));
+    let mut r = runner(100_000, 1).with_metric(metric, vec![]);
+    r.run(&f.view(), 1, |_| Ok(f.view()), &NoPulse, &|_, _, _| Ok(()))
+        .unwrap();
+    assert!(
+        *saw_p3.lock().unwrap(),
+        "Display P3 must not clip out-of-sRGB linear channels"
+    );
+}
+
+#[test]
+fn hdr_pq_native_widening_and_explicit_diffuse_white_anchor() {
+    let pq_fmt = PixelFormat::new(
+        zenpixels::SampleLayout::RGB16,
+        zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::DisplayP3,
+            zenpixels::Transfer::Pq,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::None,
+            None,
+        ),
+    )
+    .unwrap();
+    let hdr = zenpixels::HdrMetadata::new(Some(zenpixels::ContentLightLevel::new(1000, 400)), None);
+    // PQ code 49152 (~0.75) is > 1000 nits, well above BT.2408 diffuse white (203 nits).
+    let pixels: Vec<u8> = [49_152u16; 3]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .cycle()
+        .take(8 * 8 * 6)
+        .collect();
+    let f = PixelBuf::from_bytes(pixels, 8, 8, pq_fmt)
+        .unwrap()
+        .with_hdr(hdr);
+
+    // 1. Native RGB16 PQ passes through zero-copy with HdrMetadata intact.
+    let saw_native = Arc::new(Mutex::new(false));
+    let mut r_native = runner(100_000, 1).with_metric(
+        Backend::Cold(Box::new(Erased::new(InspectNativePq {
+            accept_f32_only: false,
+            saw_pq_with_hdr_meta: saw_native.clone(),
+        }))),
+        vec![],
+    );
+    let plan_native = r_native
+        .run(&f.view(), 1, |_| Ok(f.view()), &NoPulse, &|_, _, _| Ok(()))
+        .unwrap();
+    assert_eq!(
+        plan_native.frame_specs()[0].layout(),
+        &FrameLayoutSpec::Packed(f.format().clone())
+    );
+    assert!(*saw_native.lock().unwrap());
+
+    // 2. F32-only PQ metric receives lossless RGB16 -> RGBF32 same-color-space widening + HdrMetadata.
+    let saw_wide = Arc::new(Mutex::new(false));
+    let mut r_wide = runner(100_000, 1).with_metric(
+        Backend::Cold(Box::new(Erased::new(InspectNativePq {
+            accept_f32_only: true,
+            saw_pq_with_hdr_meta: saw_wide.clone(),
+        }))),
+        vec![],
+    );
+    let plan_wide = r_wide
+        .run(&f.view(), 1, |_| Ok(f.view()), &NoPulse, &|_, _, _| Ok(()))
+        .unwrap();
+    assert!(matches!(
+        plan_wide.frame_specs()[0].layout(),
+        FrameLayoutSpec::Packed(fmt)
+            if fmt.layout() == zenpixels::SampleLayout::RGBF32
+                && fmt.color().transfer() == Some(zenpixels::Transfer::Pq)
+    ));
+    assert!(*saw_wide.lock().unwrap());
+
+    // 3. Linear-only metric FAILS CLOSED on HDR without explicit hdr_diffuse_white.
+    let mut r_unanchored = runner(100_000, 1).with_metric(
+        Backend::Cold(Box::new(Erased::new(InspectLinear {
+            saw_extended_p3: Arc::new(Mutex::new(false)),
+            saw_hdr_above_one: Arc::new(Mutex::new(false)),
+        }))),
+        vec![],
+    );
+    assert_eq!(
+        r_unanchored
+            .run(&f.view(), 1, |_| Ok(f.view()), &NoPulse, &|_, _, _| Ok(()))
+            .unwrap_err()
+            .error()
+            .kind(),
+        ErrorKind::UnsupportedInput
+    );
+
+    // 4. With explicit BT.2408 diffuse white, linear-only metric receives HDR highlights (> 1.0).
+    let saw_hdr = Arc::new(Mutex::new(false));
+    let mut r_anchored = runner(100_000, 1)
+        .with_hdr_diffuse_white(zenpixels::DiffuseWhite::BT2408)
+        .with_metric(
+            Backend::Cold(Box::new(Erased::new(InspectLinear {
+                saw_extended_p3: Arc::new(Mutex::new(false)),
+                saw_hdr_above_one: saw_hdr.clone(),
+            }))),
+            vec![],
+        );
+    r_anchored
+        .run(&f.view(), 1, |_| Ok(f.view()), &NoPulse, &|_, _, _| Ok(()))
+        .unwrap();
+    assert!(*saw_hdr.lock().unwrap());
+}
