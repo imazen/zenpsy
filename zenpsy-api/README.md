@@ -55,6 +55,9 @@ fn score_many<M: Metric + PrepareReference>(
 }
 ```
 
+For protected datasets, see [held-out evaluation](../docs/GOVERNED_EVALUATION.md)
+for frame preparation, score-only output, and the runner boundary.
+
 ## Swapping in a concrete metric
 
 Enable `butteraugli`'s `zenpsy` feature (`default-features = false` drops `imgref`/`rgb`) and pass `butteraugli::ButteraugliMetric` into `prepare_reference` / `score` (full sample: [`examples/zenpsy-examples/examples/butteraugli_adapter.rs`](https://github.com/imazen/zenpsy/blob/main/examples/zenpsy-examples/examples/butteraugli_adapter.rs)):
