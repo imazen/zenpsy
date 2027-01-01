@@ -345,3 +345,93 @@ fn box_warm_reference_forwards_evaluate_shared_and_preferred_format() {
     // Calls WarmReference::evaluate_shared & with_evaluation_shared through Box<P> impl directly.
     assert_eq!(call_via_warm_trait(&warm, &view(2)), 156.0);
 }
+
+#[test]
+fn direct_multi_codec_reuse_via_mut_ref_shared_ref_arc_and_model_id() {
+    struct NonCloneRdoMetric;
+    struct SharedPrep(u64);
+
+    impl Metric for NonCloneRdoMetric {
+        type Output = NativeB;
+        fn id(&self) -> MetricId {
+            MetricId::new("zensim-c", Implementation::new("test", "0.1.0", 1))
+                .with_variant("rdo-1")
+                .with_model_id("rdo-1#0123456789abcdef")
+        }
+        fn evaluate(
+            &mut self,
+            r: &FrameView<'_>,
+            d: &FrameView<'_>,
+            _: EvalOpts<'_>,
+        ) -> MetricResult<NativeB> {
+            Ok(NativeB((sum(r) + sum(d)) as f64))
+        }
+    }
+    impl PrepareReference for NonCloneRdoMetric {
+        type Prepared = SharedPrep;
+        fn warm_reference(&self, r: &FrameView<'_>, _: EvalOpts<'_>) -> MetricResult<SharedPrep> {
+            Ok(SharedPrep(sum(r)))
+        }
+    }
+    impl WarmReference for SharedPrep {
+        type Output = NativeB;
+        fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<NativeB> {
+            self.evaluate_shared(d, o)
+        }
+        fn evaluate_shared(&self, d: &FrameView<'_>, _: EvalOpts<'_>) -> MetricResult<NativeB> {
+            Ok(NativeB((self.0 + sum(d)) as f64))
+        }
+    }
+
+    // Simulates a codec that takes `M: PrepareReference` by value (e.g. `PsyLoopMetric::new`).
+    fn codec_taking_metric_by_value<M: PrepareReference>(
+        metric: M,
+        r: &FrameView<'_>,
+        d: &FrameView<'_>,
+    ) -> (Option<String>, f64) {
+        let mut prep = prepare_reference(&metric, r, EvalOpts::new()).unwrap();
+        let mid = prep.metric_id().model_id().map(str::to_owned);
+        let ev = prep.score(d, EvalOpts::new()).unwrap();
+        (mid, ev.primary_score().unwrap().value)
+    }
+
+    // Simulates a codec taking any `W: WarmReference` by value against one shared reference cache.
+    fn codec_taking_warm_by_value<W: WarmReference>(mut warm: W, d: &FrameView<'_>) -> f64 {
+        warm.evaluate(d, EvalOpts::new())
+            .unwrap()
+            .primary_score()
+            .unwrap()
+            .value
+    }
+
+    let r = view(2);
+    let d = view(2);
+
+    // 1. One non-Clone metric passed by `&mut` directly into two independent by-value codecs.
+    let mut metric = NonCloneRdoMetric;
+    assert_eq!(metric.id().model_id(), Some("rdo-1#0123456789abcdef"));
+    assert!(metric.id().to_string().contains("@rdo-1#0123456789abcdef"));
+    let (m1, s1) = codec_taking_metric_by_value(&mut metric, &r, &d);
+    let (m2, s2) = codec_taking_metric_by_value(&mut metric, &r, &d);
+    assert_eq!(m1.as_deref(), Some("rdo-1#0123456789abcdef"));
+    assert_eq!(m1, m2);
+    assert_eq!(s1, 156.0);
+    assert_eq!(s2, 156.0);
+
+    // 2. One PreparedReference reused via `&mut`, `&`, and `Arc` across multiple codecs.
+    let mut prep = prepare_reference(&metric, &r, EvalOpts::new()).unwrap();
+    assert_eq!(prep.metric_id().variant(), Some("rdo-1"));
+    assert_eq!(prep.metric_id().model_id(), Some("rdo-1#0123456789abcdef"));
+    assert_eq!(codec_taking_warm_by_value(&mut prep, &d), 156.0);
+    assert_eq!(codec_taking_warm_by_value(&prep, &d), 156.0);
+
+    let shared = std::sync::Arc::new(prep);
+    assert_eq!(
+        codec_taking_warm_by_value(std::sync::Arc::clone(&shared), &d),
+        156.0
+    );
+    assert_eq!(
+        codec_taking_warm_by_value(std::sync::Arc::clone(&shared), &d),
+        156.0
+    );
+}

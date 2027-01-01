@@ -661,9 +661,15 @@ pub(crate) fn operation<T>(
 /// space, while row strides may vary freely.
 pub struct PreparedReference<P> {
     binding: FrameBinding,
+    metric_id: MetricId,
     inner: P,
 }
 impl<P> PreparedReference<P> {
+    /// Identity and provenance of the [`Metric`] that created this prepared
+    /// reference (including any [`MetricId::model_id`] weight pin).
+    pub fn metric_id(&self) -> &MetricId {
+        &self.metric_id
+    }
     pub(crate) fn binding(&self) -> &FrameBinding {
         &self.binding
     }
@@ -882,7 +888,11 @@ impl<P: PrepareRegion> PreparedReference<P> {
             self.check_region_alignment(region)?;
             let inner = self.inner.warm_region(region, opts).at()?;
             opts.checkpoint()?;
-            Ok(PreparedReference { binding, inner })
+            Ok(PreparedReference {
+                binding,
+                metric_id: self.metric_id.clone(),
+                inner,
+            })
         })
     }
 }
@@ -1016,9 +1026,14 @@ pub fn prepare_reference<M: PrepareReference + ?Sized>(
     operation(opts, "prepare image reference", |opts| {
         admit(reference, opts)?;
         let binding = FrameBinding::new(reference)?;
+        let metric_id = metric.id();
         let inner = metric.warm_reference(reference, opts).at()?;
         opts.checkpoint()?;
-        Ok(PreparedReference { binding, inner })
+        Ok(PreparedReference {
+            binding,
+            metric_id,
+            inner,
+        })
     })
 }
 /// Compare a `candidate` image against a `reference` image using `metric`.

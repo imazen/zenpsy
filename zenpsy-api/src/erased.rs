@@ -1269,3 +1269,462 @@ impl<M: NoReferenceMetric + ?Sized> NoReferenceMetric for Box<M> {
         (**self).evaluate_image(d, o)
     }
 }
+
+// Mutable borrows let callers pass one metric (including non-`Clone` `Box<dyn DynPrepareReference>`),
+// prepared reference, or patch session directly into multiple codecs by value without wrapping.
+impl<M: Metric + ?Sized> Metric for &mut M {
+    type Output = M::Output;
+    fn id(&self) -> MetricId {
+        (**self).id()
+    }
+    fn score_specs(&self) -> &[ScoreSpec] {
+        (**self).score_specs()
+    }
+    fn map_specs(&self) -> &[ScoreSpec] {
+        (**self).map_specs()
+    }
+    fn primary_map_key(&self) -> Option<&str> {
+        (**self).primary_map_key()
+    }
+    fn min_size(&self) -> Option<(u32, u32)> {
+        (**self).min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        (**self).preferred_input_format()
+    }
+    fn is_symmetric(&self) -> bool {
+        (**self).is_symmetric()
+    }
+    fn plan_resources(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_resources(query)
+    }
+    fn evaluate(
+        &mut self,
+        r: &FrameView<'_>,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        (**self).evaluate(r, d, o)
+    }
+}
+impl<M: PrepareReference + ?Sized> PrepareReference for &mut M {
+    type Prepared = M::Prepared;
+    fn reference_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
+        (**self).reference_memory(w, h)
+    }
+    fn plan_prepare(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_prepare(query)
+    }
+    fn warm_reference(&self, r: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Prepared> {
+        (**self).warm_reference(r, o)
+    }
+}
+impl<P: WarmReference + ?Sized> WarmReference for &mut P {
+    type Output = P::Output;
+    fn score_specs(&self) -> &[ScoreSpec] {
+        (**self).score_specs()
+    }
+    fn map_specs(&self) -> &[ScoreSpec] {
+        (**self).map_specs()
+    }
+    fn is_deterministic(&self) -> bool {
+        (**self).is_deterministic()
+    }
+    fn release_scratch(&mut self) {
+        (**self).release_scratch()
+    }
+    fn plan_eval(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_eval(query)
+    }
+    fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate(d, o)
+    }
+    fn with_evaluation(
+        &mut self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation(d, o, c)
+    }
+    fn evaluate_shared(&self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_shared(d, o)
+    }
+    fn with_evaluation_shared(
+        &self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation_shared(d, o, c)
+    }
+}
+impl<P: PrepareRegion + ?Sized> PrepareRegion for &mut P {
+    type Region<'a>
+        = P::Region<'a>
+    where
+        Self: 'a;
+    fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
+        (**self).region_memory(w, h)
+    }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        (**self).region_alignment_pixels()
+    }
+    fn plan_region(
+        &self,
+        region: zenpixels::PixelRect,
+        query: &ResourceQuery<'_>,
+    ) -> MetricResult<ResourcePlan> {
+        (**self).plan_region(region, query)
+    }
+    fn warm_region<'a>(
+        &'a self,
+        region: zenpixels::PixelRect,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Region<'a>> {
+        (**self).warm_region(region, opts)
+    }
+}
+impl<P: PreparePatchSession + ?Sized> PreparePatchSession for &mut P {
+    type Session<'a>
+        = P::Session<'a>
+    where
+        Self: 'a;
+    fn supports_patch_session(&self) -> bool {
+        (**self).supports_patch_session()
+    }
+    fn patch_session_memory(&self) -> Option<ReferenceMemory> {
+        (**self).patch_session_memory()
+    }
+    fn patch_halo_pixels(&self) -> Option<u32> {
+        (**self).patch_halo_pixels()
+    }
+    fn patch_alignment_pixels(&self) -> Option<u32> {
+        (**self).patch_alignment_pixels()
+    }
+    fn plan_patch_session(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_patch_session(query)
+    }
+    fn warm_patch_session<'a>(
+        &'a self,
+        baseline: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Session<'a>> {
+        (**self).warm_patch_session(baseline, opts)
+    }
+}
+impl<S: PatchSession + ?Sized> PatchSession for &mut S {
+    type Output = S::Output;
+    fn is_deterministic(&self) -> bool {
+        (**self).is_deterministic()
+    }
+    fn release_scratch(&mut self) {
+        (**self).release_scratch()
+    }
+    fn plan_patch(
+        &self,
+        region: zenpixels::PixelRect,
+        query: &ResourceQuery<'_>,
+    ) -> MetricResult<ResourcePlan> {
+        (**self).plan_patch(region, query)
+    }
+    fn with_current(
+        &self,
+        consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_current(consumer)
+    }
+    fn reset_candidate(
+        &mut self,
+        baseline: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        (**self).reset_candidate(baseline, opts)
+    }
+    fn probe_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        (**self).probe_patch(region, patch, opts)
+    }
+    fn with_probe_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_probe_patch(region, patch, opts, consumer)
+    }
+    fn apply_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Output> {
+        (**self).apply_patch(region, patch, opts)
+    }
+    fn with_apply_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_apply_patch(region, patch, opts, consumer)
+    }
+    fn try_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<PatchDecision>,
+    ) -> MetricResult<PatchDecision> {
+        (**self).try_patch(region, patch, opts, decide)
+    }
+    fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+        (**self).as_staged()
+    }
+    fn as_staged_mut(&mut self) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+        (**self).as_staged_mut()
+    }
+}
+impl<S: StagedPatchSession + ?Sized> StagedPatchSession for &mut S {
+    fn has_staged(&self) -> bool {
+        (**self).has_staged()
+    }
+    fn stage_patch(
+        &mut self,
+        region: zenpixels::PixelRect,
+        patch: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+        decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>,
+    ) -> MetricResult<StageDecision> {
+        (**self).stage_patch(region, patch, opts, decide)
+    }
+    fn commit_staged(&mut self) -> MetricResult<()> {
+        (**self).commit_staged()
+    }
+    fn discard_staged(&mut self) {
+        (**self).discard_staged()
+    }
+}
+impl<M: NoReferenceMetric + ?Sized> NoReferenceMetric for &mut M {
+    type Output = M::Output;
+    fn id(&self) -> MetricId {
+        (**self).id()
+    }
+    fn score_specs(&self) -> &[ScoreSpec] {
+        (**self).score_specs()
+    }
+    fn map_specs(&self) -> &[ScoreSpec] {
+        (**self).map_specs()
+    }
+    fn primary_map_key(&self) -> Option<&str> {
+        (**self).primary_map_key()
+    }
+    fn min_size(&self) -> Option<(u32, u32)> {
+        (**self).min_size()
+    }
+    fn preferred_input_format(&self) -> InputFormatPreference {
+        (**self).preferred_input_format()
+    }
+    fn plan_image_resources(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_image_resources(query)
+    }
+    fn evaluate_image(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_image(d, o)
+    }
+}
+
+// Shared immutable references (`&P` and `Arc<P>`) let callers prepare one reference cache and
+// plug it directly into multiple codecs concurrently via `evaluate_shared` / `warm_patch_session`.
+impl<P: WarmReference + Sync + ?Sized> WarmReference for &P {
+    type Output = P::Output;
+    fn score_specs(&self) -> &[ScoreSpec] {
+        (**self).score_specs()
+    }
+    fn map_specs(&self) -> &[ScoreSpec] {
+        (**self).map_specs()
+    }
+    fn is_deterministic(&self) -> bool {
+        (**self).is_deterministic()
+    }
+    fn release_scratch(&mut self) {}
+    fn plan_eval(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_eval(query)
+    }
+    fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_shared(d, o)
+    }
+    fn with_evaluation(
+        &mut self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation_shared(d, o, c)
+    }
+    fn evaluate_shared(&self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_shared(d, o)
+    }
+    fn with_evaluation_shared(
+        &self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation_shared(d, o, c)
+    }
+}
+impl<P: PrepareRegion + Sync + ?Sized> PrepareRegion for &P {
+    type Region<'a>
+        = P::Region<'a>
+    where
+        Self: 'a;
+    fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
+        (**self).region_memory(w, h)
+    }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        (**self).region_alignment_pixels()
+    }
+    fn plan_region(
+        &self,
+        region: zenpixels::PixelRect,
+        query: &ResourceQuery<'_>,
+    ) -> MetricResult<ResourcePlan> {
+        (**self).plan_region(region, query)
+    }
+    fn warm_region<'a>(
+        &'a self,
+        region: zenpixels::PixelRect,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Region<'a>> {
+        (**self).warm_region(region, opts)
+    }
+}
+impl<P: PreparePatchSession + Sync + ?Sized> PreparePatchSession for &P {
+    type Session<'a>
+        = P::Session<'a>
+    where
+        Self: 'a;
+    fn supports_patch_session(&self) -> bool {
+        (**self).supports_patch_session()
+    }
+    fn patch_session_memory(&self) -> Option<ReferenceMemory> {
+        (**self).patch_session_memory()
+    }
+    fn patch_halo_pixels(&self) -> Option<u32> {
+        (**self).patch_halo_pixels()
+    }
+    fn patch_alignment_pixels(&self) -> Option<u32> {
+        (**self).patch_alignment_pixels()
+    }
+    fn plan_patch_session(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_patch_session(query)
+    }
+    fn warm_patch_session<'a>(
+        &'a self,
+        baseline: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Session<'a>> {
+        (**self).warm_patch_session(baseline, opts)
+    }
+}
+#[cfg(target_has_atomic = "ptr")]
+impl<P: WarmReference + Sync + ?Sized> WarmReference for alloc::sync::Arc<P> {
+    type Output = P::Output;
+    fn score_specs(&self) -> &[ScoreSpec] {
+        (**self).score_specs()
+    }
+    fn map_specs(&self) -> &[ScoreSpec] {
+        (**self).map_specs()
+    }
+    fn is_deterministic(&self) -> bool {
+        (**self).is_deterministic()
+    }
+    fn release_scratch(&mut self) {}
+    fn plan_eval(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_eval(query)
+    }
+    fn evaluate(&mut self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_shared(d, o)
+    }
+    fn with_evaluation(
+        &mut self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation_shared(d, o, c)
+    }
+    fn evaluate_shared(&self, d: &FrameView<'_>, o: EvalOpts<'_>) -> MetricResult<Self::Output> {
+        (**self).evaluate_shared(d, o)
+    }
+    fn with_evaluation_shared(
+        &self,
+        d: &FrameView<'_>,
+        o: EvalOpts<'_>,
+        c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+    ) -> MetricResult<()> {
+        (**self).with_evaluation_shared(d, o, c)
+    }
+}
+#[cfg(target_has_atomic = "ptr")]
+impl<P: PrepareRegion + Sync + ?Sized> PrepareRegion for alloc::sync::Arc<P> {
+    type Region<'a>
+        = P::Region<'a>
+    where
+        Self: 'a;
+    fn region_memory(&self, w: u32, h: u32) -> Option<ReferenceMemory> {
+        (**self).region_memory(w, h)
+    }
+    fn region_alignment_pixels(&self) -> Option<u32> {
+        (**self).region_alignment_pixels()
+    }
+    fn plan_region(
+        &self,
+        region: zenpixels::PixelRect,
+        query: &ResourceQuery<'_>,
+    ) -> MetricResult<ResourcePlan> {
+        (**self).plan_region(region, query)
+    }
+    fn warm_region<'a>(
+        &'a self,
+        region: zenpixels::PixelRect,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Region<'a>> {
+        (**self).warm_region(region, opts)
+    }
+}
+#[cfg(target_has_atomic = "ptr")]
+impl<P: PreparePatchSession + Sync + ?Sized> PreparePatchSession for alloc::sync::Arc<P> {
+    type Session<'a>
+        = P::Session<'a>
+    where
+        Self: 'a;
+    fn supports_patch_session(&self) -> bool {
+        (**self).supports_patch_session()
+    }
+    fn patch_session_memory(&self) -> Option<ReferenceMemory> {
+        (**self).patch_session_memory()
+    }
+    fn patch_halo_pixels(&self) -> Option<u32> {
+        (**self).patch_halo_pixels()
+    }
+    fn patch_alignment_pixels(&self) -> Option<u32> {
+        (**self).patch_alignment_pixels()
+    }
+    fn plan_patch_session(&self, query: &ResourceQuery<'_>) -> MetricResult<ResourcePlan> {
+        (**self).plan_patch_session(query)
+    }
+    fn warm_patch_session<'a>(
+        &'a self,
+        baseline: &FrameView<'_>,
+        opts: EvalOpts<'_>,
+    ) -> MetricResult<Self::Session<'a>> {
+        (**self).warm_patch_session(baseline, opts)
+    }
+}

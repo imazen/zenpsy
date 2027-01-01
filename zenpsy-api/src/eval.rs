@@ -412,6 +412,42 @@ pub trait Evaluation {
         });
         out
     }
+    /// Pick a spatial error map suited to closed-loop RDO steering in a single
+    /// zero-allocation pass.
+    ///
+    /// Selection depends strictly on [`ScoreSpec`] descriptors (never runtime
+    /// values), skipping diagnostic fields ([`MapNormalization::DiagnosticField`])
+    /// and concave [`ScoreScale::Psychophysical`] maps:
+    ///
+    /// 1. First ordered finite-loss map declaring [`ScoreScale::LinearEnergy`]
+    ///    or [`ScoreScale::PerceptualDistance`],
+    /// 2. Else first ordered finite-loss map with [`ScoreScale::Unspecified`],
+    /// 3. Else `None`.
+    fn rdo_map<'a>(&'a self) -> Option<crate::MapView<'a>> {
+        let mut best_explicit = None;
+        let mut best_unspecified = None;
+        self.visit_maps(&mut |m| {
+            if m.spec.map_normalization() == MapNormalization::DiagnosticField
+                || !has_finite_loss_spec(m.spec)
+            {
+                return;
+            }
+            match m.spec.scale() {
+                ScoreScale::LinearEnergy | ScoreScale::PerceptualDistance => {
+                    if best_explicit.is_none() {
+                        best_explicit = Some(m);
+                    }
+                }
+                ScoreScale::Unspecified => {
+                    if best_unspecified.is_none() {
+                        best_unspecified = Some(m);
+                    }
+                }
+                ScoreScale::Psychophysical => {}
+            }
+        });
+        best_explicit.or(best_unspecified)
+    }
 }
 
 /// Short-lived borrowed view of an [`Evaluation`], passed to callbacks in
@@ -508,6 +544,33 @@ impl<'a> EvaluationRef<'a> {
             }
         });
         found
+    }
+    /// Pick a spatial error map suited to closed-loop RDO steering without
+    /// allocating (see [`Evaluation::rdo_map`] for descriptor selection order).
+    pub fn rdo_map(self) -> Option<crate::MapView<'a>> {
+        let mut best_explicit = None;
+        let mut best_unspecified = None;
+        self.visit_maps(|m| {
+            if m.spec.map_normalization() == MapNormalization::DiagnosticField
+                || !has_finite_loss_spec(m.spec)
+            {
+                return;
+            }
+            match m.spec.scale() {
+                ScoreScale::LinearEnergy | ScoreScale::PerceptualDistance => {
+                    if best_explicit.is_none() {
+                        best_explicit = Some(m);
+                    }
+                }
+                ScoreScale::Unspecified => {
+                    if best_unspecified.is_none() {
+                        best_unspecified = Some(m);
+                    }
+                }
+                ScoreScale::Psychophysical => {}
+            }
+        });
+        best_explicit.or(best_unspecified)
     }
 }
 pub(crate) trait EvaluationAccess {
@@ -669,5 +732,122 @@ mod tests {
             );
         });
         assert_eq!(info.count_total, 0);
+    }
+
+    #[test]
+    fn rdo_map_prefers_explicit_non_diagnostic_and_skips_psychophysical_zero_alloc() {
+        struct MapEval {
+            maps: alloc::vec::Vec<(ScoreSpec, alloc::vec::Vec<f32>)>,
+        }
+        impl Evaluation for MapEval {
+            fn scores(&self) -> impl Iterator<Item = Score<'_>> {
+                core::iter::empty()
+            }
+            fn maps(&self) -> impl Iterator<Item = crate::MapView<'_>> {
+                self.maps
+                    .iter()
+                    .map(|(spec, vals)| crate::MapView::from_f32(spec, vals, 4, 4).unwrap())
+            }
+        }
+
+        let eval = MapEval {
+            maps: alloc::vec![
+                (
+                    ScoreSpec::new("masking", Direction::Unordered)
+                        .with_map_normalization(MapNormalization::DiagnosticField),
+                    alloc::vec![1.0; 16],
+                ),
+                (
+                    ScoreSpec::new("ssim_map", Direction::Higher)
+                        .with_perfect(100.0)
+                        .with_scale(ScoreScale::Psychophysical)
+                        .with_map_normalization(MapNormalization::Density),
+                    alloc::vec![95.0; 16],
+                ),
+                (
+                    ScoreSpec::new("legacy.diffmap", Direction::Lower)
+                        .with_perfect(0.0)
+                        .with_map_normalization(MapNormalization::Density),
+                    alloc::vec![0.5; 16],
+                ),
+                (
+                    ScoreSpec::new("rdo.diffmap", Direction::Lower)
+                        .with_perfect(0.0)
+                        .with_scale(ScoreScale::PerceptualDistance)
+                        .with_map_normalization(MapNormalization::Density),
+                    alloc::vec![0.25; 16],
+                ),
+            ],
+        };
+        let info = allocation_counter::measure(|| {
+            assert_eq!(eval.rdo_map().unwrap().spec.key(), "rdo.diffmap");
+            assert_eq!(
+                EvaluationRef::new(&eval).rdo_map().unwrap().spec.key(),
+                "rdo.diffmap"
+            );
+        });
+        assert_eq!(info.count_total, 0);
+
+        let erased = ErasedEvaluation::new(eval);
+        let info = allocation_counter::measure(|| {
+            assert_eq!(erased.rdo_map().unwrap().spec.key(), "rdo.diffmap");
+            assert_eq!(
+                EvaluationRef::new(&erased).rdo_map().unwrap().spec.key(),
+                "rdo.diffmap"
+            );
+        });
+        assert_eq!(info.count_total, 0);
+
+        let diag_only = MapEval {
+            maps: alloc::vec![
+                (
+                    ScoreSpec::new("detail_loss", Direction::Lower)
+                        .with_perfect(0.0)
+                        .with_scale(ScoreScale::LinearEnergy)
+                        .with_map_normalization(MapNormalization::DiagnosticField),
+                    alloc::vec![0.1; 16],
+                ),
+                (
+                    ScoreSpec::new("psy_only", Direction::Higher)
+                        .with_perfect(100.0)
+                        .with_scale(ScoreScale::Psychophysical),
+                    alloc::vec![99.0; 16],
+                ),
+            ],
+        };
+        assert!(diag_only.rdo_map().is_none());
+        assert!(EvaluationRef::new(&diag_only).rdo_map().is_none());
+    }
+
+    #[test]
+    fn map_view_energy_parity_and_fail_closed_psychophysical() {
+        let amp = alloc::vec![
+            0.5f32, 1.5, 2.0, 3.0, 1.0, 0.25, 4.0, 0.75, 0.5, 1.5, 2.0, 3.0, 1.0, 0.25, 4.0, 0.75
+        ];
+        let energy: alloc::vec::Vec<f32> = amp.iter().map(|&a| a * a).collect();
+
+        let pd_spec = ScoreSpec::new("pd", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::PerceptualDistance)
+            .with_map_normalization(MapNormalization::Density);
+        let en_spec = ScoreSpec::new("en", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::LinearEnergy)
+            .with_map_normalization(MapNormalization::Density);
+        let psy_spec = ScoreSpec::new("psy", Direction::Higher)
+            .with_perfect(100.0)
+            .with_scale(ScoreScale::Psychophysical);
+
+        let pd_map = crate::MapView::from_f32(&pd_spec, &amp, 4, 4).unwrap();
+        let en_map = crate::MapView::from_f32(&en_spec, &energy, 4, 4).unwrap();
+        let psy_map = crate::MapView::from_f32(&psy_spec, &amp, 4, 4).unwrap();
+
+        let rect = zenpixels::PixelRect::new(0, 0, 4, 4);
+        let e_pd = pd_map.mean_rect_energy(rect).unwrap();
+        let e_en = en_map.mean_rect_energy(rect).unwrap();
+        assert!((e_pd - e_en).abs() < 1e-6, "pd={e_pd} vs en={e_en}");
+
+        let err = psy_map.mean_rect_energy(rect).unwrap_err();
+        assert_eq!(err.error().kind(), crate::ErrorKind::UnsupportedRequest);
     }
 }
