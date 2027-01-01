@@ -1,5 +1,7 @@
 //! Borrowed spatial error maps (heatmaps) and their coordinate grids.
-use crate::{Direction, ErrorKind, MapNormalization, MetricError, MetricResult, ScoreSpec, fail};
+use crate::{
+    Direction, ErrorKind, MapNormalization, MetricError, MetricResult, ScoreScale, ScoreSpec, fail,
+};
 use zenpixels::{
     F16Sample, PixelRect, PlaneFormat, PlaneRole, PlaneView, SampleStride, SampleType,
 };
@@ -443,6 +445,80 @@ impl<'a> MapView<'a> {
             );
         }
         Ok(peak)
+    }
+    /// Conservatively visit every map cell intersecting `rect`, converting each
+    /// cell's intensive density into a common **quadratic distortion energy
+    /// density** (`∝ amp²`) according to [`ScoreSpec::scale`] without heap
+    /// allocation, and return total covered pixel area.
+    ///
+    /// - [`ScoreScale::LinearEnergy`]: yields intensive density `d` unchanged.
+    /// - [`ScoreScale::PerceptualDistance`] or [`ScoreScale::Unspecified`]:
+    ///   yields `d * d` so amplitude-scaled maps (`d ∝ amp`) match energy maps
+    ///   dimensionally without requiring `sqrt` in `no_std`.
+    /// - [`ScoreScale::Psychophysical`] or unrecognized scales: fails closed
+    ///   with [`ErrorKind::UnsupportedRequest`].
+    ///
+    /// Codecs wanting degree-1 block amplitude (`RMS(amp)`) can compute
+    /// `map.mean_rect_energy(rect)?.sqrt()` with a single `sqrt` per block.
+    #[track_caller]
+    pub fn visit_rect_energy(
+        &self,
+        rect: PixelRect,
+        mut visitor: impl FnMut(u64, f64),
+    ) -> MetricResult<u64> {
+        let square = match self.spec.scale() {
+            ScoreScale::LinearEnergy => false,
+            ScoreScale::PerceptualDistance | ScoreScale::Unspecified => true,
+            ScoreScale::Psychophysical => {
+                return fail(
+                    MetricError::new(ErrorKind::UnsupportedRequest).with_message(
+                        "psychophysical map cannot be converted to quadratic energy density",
+                    ),
+                );
+            }
+        };
+        let mut overflow = false;
+        let covered = self.visit_rect_densities(rect, |area, d| {
+            let e = if square { d * d } else { d };
+            if !e.is_finite() {
+                overflow = true;
+            } else {
+                visitor(area, e);
+            }
+        })?;
+        if overflow {
+            return fail(
+                MetricError::new(ErrorKind::InvalidInput)
+                    .with_message("non-finite quadratic energy sample"),
+            );
+        }
+        Ok(covered)
+    }
+    /// Conservative area-weighted mean quadratic energy density (`∝ amp²`) over
+    /// `rect`, normalized by [`ScoreSpec::scale`] via [`Self::visit_rect_energy`].
+    ///
+    /// Returns [`ErrorKind::UnsupportedRequest`] for [`ScoreScale::Psychophysical`]
+    /// maps and [`ErrorKind::Degenerate`] if no map cells overlap `rect`.
+    #[track_caller]
+    pub fn mean_rect_energy(&self, rect: PixelRect) -> MetricResult<f64> {
+        let mut sum = 0.0f64;
+        let covered = self.visit_rect_energy(rect, |area, e| {
+            sum += e * (area as f64);
+        })?;
+        if covered == 0 {
+            return fail(
+                MetricError::new(ErrorKind::Degenerate)
+                    .with_message("map does not cover requested rect"),
+            );
+        }
+        let mean = sum / (covered as f64);
+        if !mean.is_finite() {
+            return fail(
+                MetricError::new(ErrorKind::InvalidInput)
+                    .with_message("non-finite mean quadratic energy"),
+            );
+        }
+        Ok(mean)
     }
     /// Conservative cue-weighted area mean intensive density over `rect`.
     ///

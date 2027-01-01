@@ -132,6 +132,7 @@ macro_rules! implementation {
 pub struct MetricId {
     family: &'static str,
     variant: Option<&'static str>,
+    model_id: Option<Cow<'static, str>>,
     reference: Cow<'static, str>,
     implementation: Implementation,
     config: Vec<(Cow<'static, str>, Cow<'static, str>)>,
@@ -143,6 +144,7 @@ impl MetricId {
         Self {
             family,
             variant: None,
+            model_id: None,
             reference: Cow::Borrowed(""),
             implementation,
             config: Vec::new(),
@@ -153,6 +155,17 @@ impl MetricId {
     #[must_use]
     pub fn with_variant(mut self, variant: &'static str) -> Self {
         self.variant = Some(variant);
+        self
+    }
+
+    /// Set an immutable weight-generation or model identifier (for example
+    /// `"rdo-1#a1b2c3d4e5f60718"` or a runtime-loaded JSON model id + hash).
+    ///
+    /// Empty strings clear the field (`None`).
+    #[must_use]
+    pub fn with_model_id(mut self, model_id: impl Into<Cow<'static, str>>) -> Self {
+        let id = model_id.into();
+        self.model_id = (!id.is_empty()).then_some(id);
         self
     }
 
@@ -203,6 +216,11 @@ impl MetricId {
         self.variant
     }
 
+    /// The immutable model or weight-generation identifier, if any.
+    pub fn model_id(&self) -> Option<&str> {
+        self.model_id.as_deref()
+    }
+
     /// The reproduced reference (empty when unset).
     pub fn reference(&self) -> &str {
         &self.reference
@@ -228,11 +246,14 @@ impl MetricId {
 }
 
 impl fmt::Display for MetricId {
-    /// `family[/variant] (crate@version r{rev} {backend})`.
+    /// `family[/variant][@model_id] (crate@version r{rev} {backend})`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.family)?;
         if let Some(v) = self.variant {
             write!(f, "/{v}")?;
+        }
+        if let Some(m) = self.model_id.as_deref() {
+            write!(f, "@{m}")?;
         }
         let imp = &self.implementation;
         write!(

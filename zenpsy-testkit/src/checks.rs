@@ -578,9 +578,60 @@ pub fn check_map_semantics<M: Metric>(metric: &mut M, p: &MetricProfile) -> Conf
                             map.spec.key()
                         ),
                     ));
+                    return;
+                }
+            }
+
+            if matches!(
+                map.spec.scale(),
+                ScoreScale::LinearEnergy | ScoreScale::PerceptualDistance
+            ) && map.spec.map_normalization() != MapNormalization::DiagnosticField
+            {
+                match map.mean_rect_energy(full) {
+                    Ok(mean_e) if mean_e.is_finite() && mean_e >= 0.0 => {
+                        if map.spec.scale() == ScoreScale::LinearEnergy {
+                            let tol = 1e-6 * full_mean.abs().max(1.0);
+                            if (mean_e - full_mean).abs() > tol {
+                                failure = Some(fail(
+                                    C,
+                                    format!(
+                                        "LinearEnergy map {} mean_rect_energy {mean_e} != mean_rect_density {full_mean}",
+                                        map.spec.key()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    Ok(bad) => {
+                        failure = Some(fail(
+                            C,
+                            format!("map {} produced non-finite/negative mean_rect_energy {bad}", map.spec.key()),
+                        ));
+                    }
+                    Err(e) => {
+                        failure = Some(fail(
+                            C,
+                            format!("map {} mean_rect_energy failed: {e:?}", map.spec.key()),
+                        ));
+                    }
                 }
             }
         });
+        if failure.is_none()
+            && let Some(rdo_map) = out.rdo_map()
+            && (rdo_map.spec.map_normalization() == MapNormalization::DiagnosticField
+                || rdo_map.spec.scale() == ScoreScale::Psychophysical)
+        {
+            failure = Some(fail(
+                C,
+                format!(
+                    "rdo_map() selected non-RDO map {} ({:?}, {:?})",
+                    rdo_map.spec.key(),
+                    rdo_map.spec.map_normalization(),
+                    rdo_map.spec.scale()
+                ),
+            ));
+        }
         if let Some(err) = failure {
             return Err(err);
         }
